@@ -6,13 +6,14 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as p from "@clack/prompts";
 import pc from "picocolors";
-import { type Drive, type Machine, T3OS_KEY, detect, proposeSettings, usbDrives } from "./detect";
+import { type Drive, type Machine, T3OS_KEY, detect, proposeSettings, suggestName, usbDrives } from "./detect";
 import { knownPcs, readPc, settingsFrom } from "./copy";
-import { DEMO_DRIVE, playDemo } from "./demo";
+import { DEMO_DRIVE, playDemo, playFleetDemo } from "./demo";
 import { InstallerError } from "./events";
 import { capture, interactive } from "./proc";
-import { type Settings, FORK, UPSTREAM, paths, saveSettings, validate } from "./settings";
+import { type Settings, FORK, UPSTREAM, loadSettings, loadState, paths, saveSettings, validate } from "./settings";
 import { build, finish, finishAll, flash, monitor, monitorFleet, status } from "./steps";
+import { serve } from "./pxe";
 import { TuiReporter, bytes } from "./ui";
 
 function bail<T>(value: T): Exclude<T, symbol> {
@@ -36,29 +37,24 @@ export function willExist(path: string): boolean {
 }
 
 /** The plan in plain words: what happens, and what leaves this computer. */
-export function describePlan(settings: Settings, machine: Machine, drive?: Drive): { lines: string[]; copied: string[] } {
+export function describePlan(settings: Settings, machine: Machine, drive?: Drive, network = false): { lines: string[]; copied: string[] } {
+  const count = settings.pcs ?? 1;
+  const keys = [settings.tailscale && "Tailscale", settings.netbird && "NetBird"].filter(Boolean).join(" and ");
   const lines = [
-    drive ? `USB drive: erase ${drive.label} (${drive.id}) and write the installer` : "USB drive: not chosen yet",
-    `t3os: ${settings.source.kind} ${settings.source.repo} at ${settings.source.ref}`,
+    network
+      ? "Installer: over your network from this computer. The PCs need a cable and network boot"
+      : drive
+        ? `USB drive: ${drive.label} is erased, then gets the installer`
+        : "USB drive: not chosen yet",
     settings.source.kind === "fork"
-      ? "PC: when a disk has data, its screen lists the disks. You pick the one for t3os; a disk with data needs the word ERASE. The others stay as they are"
-      : "PC: the installer erases the one internal disk. Disconnect every disk that you want to keep",
-    `Name: ${settings.hostname ?? `${settings.hostnamePrefix ?? "t3os"}-<last 4 of the MAC>`}${(settings.pcs ?? 1) > 1 ? ` (${settings.pcs} PCs, followed in one table)` : ""}, login ${settings.user}, time zone ${settings.timezone}`,
-    ...((settings.pcs ?? 1) > 1 && (settings.tailscale || settings.netbird)
-      ? [`Keys: ${settings.pcs} PCs join with the same ${[settings.tailscale && "Tailscale", settings.netbird && "NetBird"].filter(Boolean).join(" and ")} key, so it must be reusable. Revoke it when all are in`]
-      : []),
-    `Network: ${settings.wifi ? `Wi-Fi "${settings.wifi.ssid}", or a cable` : "a cable (Ethernet)"}`,
-    settings.tailscale ? "Tailscale: joins your tailnet with the key on the stick" : "Tailscale: not now",
-    ...(settings.netbird ? [`NetBird: joins ${settings.netbird.managementUrl ?? "NetBird's own service"} with the setup key on the stick`] : []),
-    `SSH: ${settings.sshIdentity === T3OS_KEY ? "a login key just for t3os PCs (~/.ssh/t3os)" : settings.sshKeysFile ? `the keys in ${settings.sshKeysFile}` : `the GitHub keys of ${settings.githubUser}`}`,
-    `T3 Code: ${settings.t3codeChannel}`,
-    machine.claude.proxyIsLocal
-      ? "Claude Code: your proxy here runs on this computer only, so the PC gets its own login (claude setup-token) after the install"
-      : machine.claude.proxy
-        ? "Claude Code: the PC can use your proxy from here"
-        : "Claude Code: sign in on the PC after the install",
-    "Codex: signs in on the PC itself",
-    settings.installPing ? 'The PC sends one anonymous "install completed" ping' : "No install ping",
+      ? "Disks: the PC asks which disk to use; one with data needs the word ERASE. Windows stays"
+      : "Disks: the PC's only disk is erased. Disconnect every disk that you want to keep",
+    count > 1
+      ? `Names: ${settings.hostnamePrefix ?? "t3os"}-<last 4 of the MAC>, ${count} PCs, login ${settings.user}`
+      : `Name: ${settings.hostname}, login ${settings.user}`,
+    `Network: ${settings.wifi ? `Wi-Fi "${settings.wifi.ssid}", or a cable` : "a cable"}`,
+    ...(keys ? [`${keys}: joins with the key${count > 1 ? " (it must be reusable for several PCs)" : ""}`] : []),
+    `Agents: Claude Code, Codex and T3 Code (${settings.t3codeChannel}); ${machine.claude.proxyIsLocal || !machine.claude.proxy ? "sign in after the install" : "Claude Code uses your proxy"}`,
   ];
   const copied = [
     settings.wifi && `Wi-Fi password (${settings.wifi.passwordFile.replace(paths.home, "~")})`,
@@ -222,19 +218,8 @@ async function identityFor(host: string): Promise<string | undefined> {
   return undefined;
 }
 
-/** A new PC with the settings of one that already runs t3os. */
-async function copiedSettings(machine: Machine): Promise<Settings> {
-  const known = knownPcs();
-  let host = known.length
-    ? bail(
-        await p.select({
-          message: "Which t3os PC should the new one be like?",
-          options: [...known.map((name) => ({ value: name, label: name })), { value: "", label: "Another one: type its name or address" }],
-        }),
-      )
-    : "";
-  if (!host)
-    host = bail(await p.text({ message: "Name or address of the t3os PC (as for ssh)", placeholder: "t3os-1", validate: (value) => (value ? undefined : "a name or address") }));
+/** Reads a t3os PC and makes settings like it: login, keys, Wi-Fi, T3 Code, which t3os. */
+async function copyFrom(host: string, machine: Machine): Promise<Settings> {
   const reading = p.spinner();
   reading.start(`Reading ${host}`);
   let pc;
@@ -244,21 +229,12 @@ async function copiedSettings(machine: Machine): Promise<Settings> {
     reading.error(`${host} could not be read`);
     throw error;
   }
-  reading.stop(`${host} is ${pc.hostname}, t3os ${pc.version ?? "(unknown version)"}`);
-  const { settings, copied, missing } = await settingsFrom(pc, machine.sshHosts, await identityFor(host));
-  p.note([...copied.map((line) => `• ${line}`), ...(missing.length ? ["", ...missing.map((line) => `• ${line}`)] : [])].join("\n"), `Copied from ${host}`);
-  if (settings.hostname)
-    settings.hostname = bail(
-      await p.text({
-        message: "Name of the new PC",
-        defaultValue: settings.hostname,
-        placeholder: settings.hostname,
-        validate: (value) => (value && !/^[a-z0-9-]+$/.test(value) ? "lowercase letters, digits and dashes" : undefined),
-      }),
-    );
-  if (pc.tailscale && bail(await p.confirm({ message: "That PC is on Tailscale. Give the new one a key too?", initialValue: true })))
+  reading.stop(`Like ${host}: ${pc.user}, ${pc.timezone ?? "UTC"}, ${pc.keys.length} SSH key${pc.keys.length > 1 ? "s" : ""}${pc.wifi ? `, Wi-Fi "${pc.wifi.ssid}"` : ""}`);
+  const { settings } = await settingsFrom(pc, machine.sshHosts, await identityFor(host));
+  // Keys cannot be copied: each PC deletes its key after it joined.
+  if (pc.tailscale && bail(await p.confirm({ message: `${host} is on Tailscale. Give the new PC a key too?`, initialValue: true })))
     settings.tailscale = { authKeyFile: saveSecret("tailscale", bail(await p.password({ message: "Tailscale auth key (tskey-...)" }))) };
-  if (pc.netbird && settings.source.kind === "fork" && bail(await p.confirm({ message: "That PC is on NetBird. Give the new one a setup key too?", initialValue: true })))
+  if (pc.netbird && bail(await p.confirm({ message: `${host} is on NetBird. Give the new PC a setup key too?`, initialValue: true })))
     settings.netbird = {
       setupKeyFile: saveSecret("netbird", bail(await p.password({ message: "NetBird setup key (from the dashboard: Setup Keys)" }))),
       ...(pc.netbird.url ? { managementUrl: pc.netbird.url } : {}),
@@ -266,18 +242,57 @@ async function copiedSettings(machine: Machine): Promise<Settings> {
   return settings;
 }
 
-async function bootstrappedSettings(machine: Machine): Promise<Settings> {
-  const settings = proposeSettings(machine, await chooseSource());
-  settings.hostname = bail(
-    await p.text({
-      message: "Name of the PC",
-      defaultValue: settings.hostname,
-      placeholder: settings.hostname,
-      validate: (value) => (value && !/^[a-z0-9-]+$/.test(value) ? "lowercase letters, digits and dashes" : undefined),
+const NAME = (value: string | undefined) => (value && !/^[a-z0-9-]+$/.test(value) ? "lowercase letters, digits and dashes" : undefined);
+
+/**
+ * The simple setup: a few plain questions. Everything else has a good default, and
+ * `t3os-installer --custom` asks for all of it.
+ */
+async function simpleSettings(machine: Machine): Promise<{ settings: Settings; network: boolean }> {
+  const known = knownPcs();
+  let settings: Settings | undefined;
+  if (known.length) {
+    const like = bail(
+      await p.select({
+        message: "Make it like a PC you already have?",
+        options: [...known.slice(0, 6).map((name) => ({ value: name, label: `Like ${name}`, hint: "same login, keys and Wi-Fi" })), { value: "", label: "No, start fresh" }],
+      }),
+    );
+    if (like) settings = await copyFrom(like, machine);
+  }
+  settings ??= proposeSettings(machine, { ...UPSTREAM });
+
+  const count = Number(bail(await p.text({ message: "How many PCs?", defaultValue: "1", placeholder: "1", validate: (value) => (value && !/^[1-9]\d{0,2}$/.test(value) ? "a number, such as 1 or 10" : undefined) })) || "1");
+  if (count > 1) {
+    settings.pcs = count;
+    settings.hostnamePrefix ??= settings.hostname?.replace(/-?\d+$/, "") || "t3os";
+    settings.hostname = undefined;
+    p.log.info(`Each PC names itself ${settings.hostnamePrefix}-<last 4 of its network card's address>.`);
+  } else {
+    settings.pcs = undefined;
+    const name = settings.hostname ?? suggestName(machine.sshHosts);
+    settings.hostname = bail(await p.text({ message: "Name of the PC", defaultValue: name, placeholder: name, validate: NAME }));
+    settings.hostnamePrefix = undefined;
+  }
+
+  // Only the fork asks which disk to use, so a PC that keeps Windows on another disk needs it.
+  const keep = bail(
+    await p.confirm({ message: count > 1 ? "Do the PCs have a disk to keep, like Windows?" : "Does the PC have a disk to keep, like Windows?", initialValue: settings.source.kind === "fork" }),
+  );
+  if (keep || settings.netbird) settings.source = { ...FORK };
+
+  settings.wifi ??= await chooseNetwork(machine);
+
+  const network = bail(
+    await p.select({
+      message: count > 1 ? "How do the PCs get the installer?" : "How does the PC get the installer?",
+      options: [
+        { value: false, label: "On a USB drive" },
+        { value: true, label: "Over the network", hint: "no USB drive: a cable, and network boot in the PC's firmware" },
+      ],
     }),
   );
-  settings.wifi = await chooseNetwork(machine);
-  return settings;
+  return { settings, network };
 }
 
 async function installTools(machine: Machine): Promise<void> {
@@ -317,38 +332,48 @@ async function chooseDrives(dryRun: boolean): Promise<Drive[]> {
   return drives.filter((drive) => ids.includes(drive.id));
 }
 
-async function runFleet(settings: Settings, machine: Machine, reporter: TuiReporter, drives: Drive[]): Promise<void> {
-  const count = settings.pcs ?? 2;
+async function runFleet(settings: Settings, machine: Machine, reporter: TuiReporter, drives: Drive[], network: boolean): Promise<void> {
+  const count = settings.pcs ?? 1;
   await build(settings, reporter);
-  p.log.step(`Writing ${drives.length} USB drive${drives.length > 1 ? "s" : ""}. It asks for the password of this computer.`);
-  for (const drive of drives) await flash(drive, reporter, { inline: true });
-  p.note(
-    `${physicalSteps(settings).replace("This window follows the PC from here. Leave it open.", "")}` +
-      `Do this on each of the ${count} PCs. A drive can go to the next PC when the screen of the last one goes black.\n\nThis window follows all of them from here, in one table. Leave it open.`,
-    `Your turn: start ${count} PCs`,
-  );
+  if (network) {
+    const iso = loadState().iso!;
+    await serve(reporter, { iso, count, port: 8080, open: false, inline: true });
+  } else {
+    p.log.step(`Writing ${drives.length} USB drive${drives.length > 1 ? "s" : ""}. It asks for the password of this computer.`);
+    for (const drive of drives) await flash(drive, reporter, { inline: true });
+    p.note(
+      `${physicalSteps(settings).replace("This window follows the PC from here. Leave it open.", "")}` +
+        `Do this on each of the ${count} PCs. A drive can go to the next PC when the screen of the last one goes black.\n\nThis window follows all of them from here, in one table. Leave it open.`,
+      `Your turn: start ${count} PCs`,
+    );
+  }
   const pcs = await monitorFleet(reporter, count);
   const named = pcs.filter((pc) => pc.name !== "t3os" && (pc.state === "ready" || pc.state === "incomplete"));
-  const connect = bail(await p.confirm({ message: `Connect all ${named.length} PCs now: ssh config, agent screens${machine.gh ? ", GitHub logins" : ""}?` }));
+  const connect = bail(await p.confirm({ message: `Connect ${named.length > 1 ? `all ${named.length} PCs` : named[0]?.name ?? "the PC"} now: ssh config, agent screens${machine.gh ? ", GitHub" : ""}?` }));
   if (connect) await finishAll(settings, reporter, { github: !!machine.gh, inline: true });
-  p.outro([pc.green(`${named.length} PCs are ready.`), ...named.map((pc) => `  ssh ${pc.name}`), "  T3 Code: Settings → Environments, add each PC"].join("\n"));
+  p.outro([pc.green(`${named.length > 1 ? `${named.length} PCs are` : `${named[0]?.name ?? "The PC"} is`} ready.`), ...named.map((pc) => `  ssh ${pc.name}`), "  T3 Code: Settings → Environments, add the PC"].join("\n"));
 }
 
-async function runInstall(settings: Settings, machine: Machine, reporter: TuiReporter, dryRun = false): Promise<void> {
+async function runInstall(settings: Settings, machine: Machine, reporter: TuiReporter, options: { dryRun?: boolean; network?: boolean } = {}): Promise<void> {
+  const { dryRun = false, network = false } = options;
   const problems = validate(settings, willExist);
   if (problems.length) throw new InstallerError("BAD-SETTINGS", problems.join("; "));
-  const fleet = (settings.pcs ?? 1) > 1;
-  const drives = fleet ? await chooseDrives(dryRun) : [await chooseDrive(dryRun)];
-  const drive = drives[0]!;
-  const plan = describePlan(settings, machine, drive);
-  p.note(`${plan.lines.map((line) => `• ${line}`).join("\n")}\n\n${pc.bold("Copied to the USB drive and the PC:")}\n${plan.copied.map((line) => `  ${line}`).join("\n")}`, "The plan");
-  if (fleet) p.log.info(`${settings.pcs} PCs from ${drives.length} USB drive${drives.length > 1 ? "s" : ""}: ${drives.map((d) => d.label).join(", ")}`);
-  const go = bail(await p.confirm({ message: `Go? This erases ${drives.map((d) => d.label).join(", ")} and builds the installer`, initialValue: false }));
+  const count = settings.pcs ?? 1;
+  const drives = network ? [] : count > 1 ? await chooseDrives(dryRun) : [await chooseDrive(dryRun)];
+  const plan = describePlan(settings, machine, drives[0], network);
+  p.note(`${plan.lines.map((line) => `• ${line}`).join("\n")}\n\n${pc.bold(network ? "Copied to the installer, which goes over your network:" : "Copied to the USB drive and the PC:")}\n${plan.copied.map((line) => `  ${line}`).join("\n")}`, "The plan");
+  const go = bail(
+    await p.confirm({
+      message: network ? "Go? This builds the installer and serves it on your network until the PCs have it" : `Go? This erases ${drives.map((d) => d.label).join(", ")} and builds the installer`,
+      initialValue: false,
+    }),
+  );
   if (dryRun) {
     if (!go) return p.cancel("Dry run: nothing was saved, built or erased.");
     p.log.warn("Dry run: from here on nothing is real. No download, no build, no drive, no PC.");
-    await playDemo(reporter);
-    p.outro(`Dry run done. Run it without --dry-run to set up ${settings.hostname ?? "the PC"} for real.`);
+    if (network || count > 1) await playFleetDemo(reporter, { count, serve: network });
+    else await playDemo(reporter);
+    p.outro("Dry run done. Run it without --dry-run to set up the PCs for real.");
     return;
   }
   saveSettings(settings);
@@ -356,7 +381,8 @@ async function runInstall(settings: Settings, machine: Machine, reporter: TuiRep
     p.cancel("Nothing was erased. Your settings are saved; run it again any time.");
     return;
   }
-  if (fleet) return runFleet(settings, machine, reporter, drives);
+  if (network || count > 1) return runFleet(settings, machine, reporter, drives, network);
+  const drive = drives[0]!;
   await build(settings, reporter);
   p.log.step("Writing the USB drive. It asks for the password of this computer.");
   await flash(drive, reporter, { inline: true });
@@ -373,47 +399,68 @@ async function runInstall(settings: Settings, machine: Machine, reporter: TuiRep
       "  T3 Code: Settings → Environments, add the PC",
       machine.claude.proxyIsLocal || !machine.claude.proxy ? "  Claude Code: run `claude setup-token` here, then give the token to the PC" : "",
       `  Codex: ssh -t ${name} codex login`,
-      `  Check it later: t3os-installer status ${name}`,
     ]
       .filter(Boolean)
       .join("\n"),
   );
 }
 
-export async function interactiveSetup(options: { verbose?: boolean; dryRun?: boolean } = {}): Promise<void> {
+/** My PCs: follow the ones that are installing, or ask one how it is. */
+async function myPcs(reporter: TuiReporter): Promise<void> {
+  const state = loadState();
+  const known = knownPcs();
+  let settings: Settings | undefined;
+  try {
+    settings = loadSettings();
+  } catch {
+    settings = undefined;
+  }
+  const options = [
+    ...(state.buildId ? [{ value: "@follow", label: "Follow the PCs that are installing" }] : []),
+    ...known.map((name) => ({ value: name, label: name, hint: "how it is" })),
+  ];
+  if (!options.length) {
+    p.log.info("No t3os PCs yet. Pick \"Set up a new PC\".");
+    return;
+  }
+  const choice = bail(await p.select({ message: "My PCs", options }));
+  if (choice === "@follow") {
+    if ((settings?.pcs ?? 1) > 1) await monitorFleet(reporter, settings!.pcs!);
+    else await monitor(reporter);
+  } else p.note(await status(choice, reporter), choice);
+}
+
+export async function interactiveSetup(options: { verbose?: boolean; dryRun?: boolean; custom?: boolean } = {}): Promise<void> {
   p.intro(pc.bgMagenta(pc.white(options.dryRun ? " t3os installer · dry run " : " t3os installer ")));
   const reporter = new TuiReporter(options.verbose);
   const reading = p.spinner();
   reading.start("Reading this computer");
   const machine = await detect();
-  reading.stop(`${machine.os} ${machine.arch}, ${machine.user}, ${machine.timezone ?? "no time zone"}${machine.gh ? `, GitHub ${machine.gh}` : ""}`);
-  const mode = bail(
-    await p.select({
-      message: "What do you want to do?",
-      options: [
-        { value: "copy", label: "Copy from another t3os PC", hint: "the same settings as a PC you already have; asks for a name and a drive" },
-        { value: "bootstrap", label: "Bootstrapped setup", hint: "reads this computer, asks for a name and a yes" },
-        { value: "custom", label: "Custom installation", hint: "choose every setting" },
-        { value: "monitor", label: "Follow a PC that is installing" },
-        { value: "status", label: "Check a t3os PC" },
-      ],
-    }),
-  );
+  reading.stop(`${machine.user} on ${machine.os === "darwin" ? "macOS" : machine.os}, ${machine.timezone ?? "no time zone"}`);
   try {
-    if (mode === "monitor") {
-      await monitor(reporter);
-      p.outro("Done.");
-      return;
-    }
-    if (mode === "status") {
-      const host = bail(await p.text({ message: "Name or address of the PC", placeholder: "t3os-1", defaultValue: "t3os-1" }));
-      p.note(await status(host, reporter), host);
+    const mode = options.custom
+      ? "custom"
+      : bail(
+          await p.select({
+            message: "What do you want to do?",
+            options: [
+              { value: "setup", label: "Set up a new PC" },
+              { value: "mine", label: "My PCs", hint: "follow an install, or see how one is" },
+            ],
+          }),
+        );
+    if (mode === "mine") {
+      await myPcs(reporter);
       p.outro("Done.");
       return;
     }
     if (!options.dryRun) await installTools(machine);
-    const settings = mode === "copy" ? await copiedSettings(machine) : mode === "custom" ? await customSettings(machine) : await bootstrappedSettings(machine);
-    await runInstall(settings, machine, reporter, options.dryRun);
+    if (mode === "custom") {
+      await runInstall(await customSettings(machine), machine, reporter, { dryRun: options.dryRun });
+      return;
+    }
+    const { settings, network } = await simpleSettings(machine);
+    await runInstall(settings, machine, reporter, { dryRun: options.dryRun, network });
   } catch (error) {
     if (error instanceof InstallerError) reporter.emit({ type: "error", code: error.code, message: error.message, hint: error.hint });
     else reporter.emit({ type: "error", code: "UNEXPECTED", message: (error as Error).stack ?? String(error) });

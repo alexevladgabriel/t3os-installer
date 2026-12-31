@@ -22,7 +22,8 @@ import pkg from "../package.json";
 const HELP = `t3os-installer ${pkg.version}: make a t3os USB stick and follow the PC until it is ready
 
 People:
-  t3os-installer                     guided setup: Bootstrapped or Custom
+  t3os-installer                     set up a new PC: a few simple questions
+  t3os-installer --custom            the same, with every setting (Tailscale, NetBird, ...)
   t3os-installer --dry-run           the same prompts; then a pretend install, nothing real
   t3os-installer demo [--fast]       watch a whole install with made-up steps
                 [--count N] [--serve]  several PCs, or a network install, with made-up steps
@@ -146,6 +147,7 @@ async function main(argv: string[]): Promise<number> {
         user: { type: "string" },
         "no-github": { type: "boolean" },
         "dry-run": { type: "boolean" },
+        custom: { type: "boolean" },
         fast: { type: "boolean" },
       },
     });
@@ -166,7 +168,7 @@ async function main(argv: string[]): Promise<number> {
       return 2;
     }
     if (!process.stdin.isTTY) return process.stdout.write(HELP), 2;
-    await interactiveSetup({ verbose: values.verbose, dryRun: values["dry-run"] });
+    await interactiveSetup({ verbose: values.verbose, dryRun: values["dry-run"], custom: values.custom });
     return Number(process.exitCode ?? 0);
   }
 

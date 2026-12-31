@@ -26,21 +26,26 @@ checkout: `git clone https://github.com/alexevladgabriel/t3os-installer && cd t3
 
 ## For people
 
-Run it with no command and pick one:
+`bunx t3os-installer` asks a few plain questions; everything else has a good default:
 
-- **Copy from another t3os PC.** The easiest way to get one more: it reads a PC that already
-  runs t3os over SSH (its login, time zone, the SSH keys that can log in, its Wi-Fi, its T3 Code
-  channel, and which t3os it came from), proposes the next name (`t3os-1` gives `t3os-2`), and
-  asks only for a USB drive. Tailscale and NetBird keys cannot be copied: each PC deletes its key
-  after it joined, so it asks for a new one when that PC used one.
-- **Bootstrapped setup.** Reads this computer like the t3os setup playbook does: your login,
-  time zone, Wi-Fi, T3 Code channel, Claude and Codex. It asks only which t3os, the PC's name,
-  the network, and the USB drive. Then it shows one plan and waits for your "go".
-- **Custom installation.** Every setting, with the same answers as defaults: the source and
-  its branch or release, one PC or several, login, time zone, SSH key, Wi-Fi, Tailscale and/or
-  NetBird (NetBird's own service or a self-hosted one),
-  T3 Code channel, the install ping, and the package layer.
-- **Follow a PC that is installing**, and **Check a t3os PC**.
+```
+◆ What do you want to do?                ● Set up a new PC   ○ My PCs
+◆ Make it like a PC you already have?    (only when you have one: same login, keys, Wi-Fi)
+◆ How many PCs?                          1
+◆ Name of the PC                         t3os-1      (for several: <prefix>-<last 4 of the MAC>)
+◆ Does the PC have a disk to keep, like Windows?    No / Yes
+◆ Network for the PC                     Wi-Fi "Home" / Only a cable
+◆ How does the PC get the installer?     On a USB drive / Over the network
+◆ USB drive for the installer            (it gets erased)
+```
+
+Then a short plan and one "go". A disk to keep picks the fork, which asks on the PC which disk
+to use; without one, the official release is used. **My PCs** follows an install that runs, or
+asks a PC how it is.
+
+`t3os-installer --custom` asks for every setting instead: the t3os source and its branch or
+release, login, time zone, SSH key, Tailscale and/or NetBird (NetBird's own service or a
+self-hosted one), the T3 Code channel, the install ping and the package layer.
 
 After the "go" it shows each step as it happens. An example:
 
