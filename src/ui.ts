@@ -19,6 +19,9 @@ export class TuiReporter implements Reporter {
   private step?: StepId;
   private message = "";
   private queued: (() => void)[] = [];
+  /** the PCs of a fleet, drawn as a table that redraws in place */
+  private pcs = new Map<string, Extract<Event, { type: "pc" }>>();
+  private drawn = 0;
 
   constructor(private readonly verbose = false) {}
 
@@ -56,8 +59,46 @@ export class TuiReporter implements Reporter {
     } else this.startSpinner(message);
   }
 
+  private drawFleet() {
+    const rows = [...this.pcs.values()];
+    const done = rows.filter((pc) => pc.state === "ready" || pc.state === "incomplete").length;
+    const missing = rows.filter((pc) => pc.state === "incomplete").length;
+    const icon = { installing: pc.cyan("◒"), downloading: pc.cyan("↓"), booted: pc.cyan("●"), ready: pc.green("◇"), incomplete: pc.yellow("▲"), lost: pc.red("■") };
+    const width = Math.max(40, (process.stdout.columns ?? 100) - 2);
+    const lines = [
+      `${pc.gray("│")}  ${pc.bold(`${done} of ${rows.length} PCs done`)}${missing ? pc.yellow(`, ${missing} with something missing`) : ""}`,
+      ...rows.map((row) => {
+        const text = `${row.pc.padEnd(16)} ${row.address.padEnd(16)} ${String(row.minutes).padStart(3)} min  ${row.step}`;
+        return `${pc.gray("│")}  ${icon[row.state]} ${text.slice(0, width - 6)}`;
+      }),
+    ];
+    if (!process.stdout.isTTY) return; // no table without a terminal: the lines came already
+    process.stdout.write(`${this.drawn ? `\x1b[${this.drawn}A\x1b[J` : ""}${lines.join("\n")}\n`);
+    this.drawn = lines.length;
+  }
+
   emit(event: Event): void {
+    if (event.type !== "pc") this.drawn = 0; // other output goes below the table
     switch (event.type) {
+      case "pc": {
+        if (this.active) {
+          this.active.ui.stop(this.message);
+          this.active = undefined;
+        }
+        // A PC is "t3os" until first boot names it: then its row moves to the new name.
+        const key = event.pc === "t3os" ? `@${event.address}` : event.pc;
+        const old = `@${event.address}`;
+        if (event.pc !== "t3os" && this.pcs.has(old) && !this.pcs.has(key)) {
+          // keep its row where it was
+          this.pcs = new Map([...this.pcs].map(([k, v]) => (k === old ? [key, event] : [k, v])));
+        } else {
+          this.pcs.delete(event.pc !== "t3os" ? old : "");
+          this.pcs.set(key, event);
+        }
+        if (!process.stdout.isTTY) p.log.message(`${event.pc}  ${event.address}  ${event.minutes} min  ${event.step}`);
+        this.drawFleet();
+        return;
+      }
       case "step":
         if (event.state === "start") {
           if (this.active) this.stop(this.message);
@@ -65,8 +106,13 @@ export class TuiReporter implements Reporter {
           this.startSpinner(event.message);
         } else if (event.state === "skip") {
           this.interrupt(() => p.log.info(pc.dim(event.message)));
-        } else {
+        } else if (this.active) {
           this.stop(event.message, event.state === "done");
+        } else {
+          // the fleet table took the place of the spinner
+          if (event.state === "done") p.log.success(event.message);
+          else p.log.error(event.message);
+          for (const print of this.queued.splice(0)) print();
         }
         return;
       case "progress": {

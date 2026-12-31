@@ -17,6 +17,8 @@ export type Event =
   | { type: "info"; step?: StepId; message: string }
   | { type: "warn"; step?: StepId; message: string }
   | { type: "log"; step: StepId; line: string }
+  /** one PC of several: it appeared, or its step changed (monitor --count, serve) */
+  | { type: "pc"; pc: string; address: string; state: "installing" | "ready" | "incomplete" | "lost" | "downloading" | "booted"; step: string; minutes: number }
   | { type: "need"; need: Need; message: string; command?: string; url?: string }
   | { type: "result"; command: string; ok: boolean; data?: unknown }
   | { type: "error"; code: string; message: string; hint?: string };

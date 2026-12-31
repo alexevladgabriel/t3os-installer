@@ -11,7 +11,7 @@ import { DEMO_DRIVE, playDemo } from "./demo";
 import { InstallerError } from "./events";
 import { interactive } from "./proc";
 import { type Settings, FORK, UPSTREAM, paths, saveSettings, validate } from "./settings";
-import { build, finish, flash, monitor, status } from "./steps";
+import { build, finish, finishAll, flash, monitor, monitorFleet, status } from "./steps";
 import { TuiReporter, bytes } from "./ui";
 
 function bail<T>(value: T): Exclude<T, symbol> {
@@ -42,7 +42,10 @@ export function describePlan(settings: Settings, machine: Machine, drive?: Drive
     settings.source.kind === "fork"
       ? "PC: when a disk has data, its screen lists the disks. You pick the one for t3os; a disk with data needs the word ERASE. The others stay as they are"
       : "PC: the installer erases the one internal disk. Disconnect every disk that you want to keep",
-    `Name: ${settings.hostname ?? `${settings.hostnamePrefix ?? "t3os"}-<last 4 of the MAC>`}, login ${settings.user}, time zone ${settings.timezone}`,
+    `Name: ${settings.hostname ?? `${settings.hostnamePrefix ?? "t3os"}-<last 4 of the MAC>`}${(settings.pcs ?? 1) > 1 ? ` (${settings.pcs} PCs, followed in one table)` : ""}, login ${settings.user}, time zone ${settings.timezone}`,
+    ...((settings.pcs ?? 1) > 1 && (settings.tailscale || settings.netbird)
+      ? [`Keys: ${settings.pcs} PCs join with the same ${[settings.tailscale && "Tailscale", settings.netbird && "NetBird"].filter(Boolean).join(" and ")} key, so it must be reusable. Revoke it when all are in`]
+      : []),
     `Network: ${settings.wifi ? `Wi-Fi "${settings.wifi.ssid}", or a cable` : "a cable (Ethernet)"}`,
     settings.tailscale ? "Tailscale: joins your tailnet with the key on the stick" : "Tailscale: not now",
     ...(settings.netbird ? [`NetBird: joins ${settings.netbird.managementUrl ?? "NetBird's own service"} with the setup key on the stick`] : []),
@@ -134,6 +137,18 @@ async function customSettings(machine: Machine): Promise<Settings> {
   );
   const hostname = several ? undefined : bail(await p.text({ message: "Name of the PC", defaultValue: base.hostname, placeholder: base.hostname }));
   const hostnamePrefix = several ? bail(await p.text({ message: "Name prefix", defaultValue: "t3os", placeholder: "t3os" })) : undefined;
+  const pcs = several
+    ? Number(
+        bail(
+          await p.text({
+            message: "How many PCs?",
+            defaultValue: "2",
+            placeholder: "2",
+            validate: (value) => (value && !/^[1-9]\d{0,2}$/.test(value) ? "a number, such as 10" : undefined),
+          }),
+        ) || "2",
+      )
+    : undefined;
   const user = bail(await p.text({ message: "Login name on the PC", defaultValue: base.user, placeholder: base.user }));
   const timezone = bail(await p.text({ message: "Time zone", defaultValue: base.timezone, placeholder: base.timezone }));
   const keyChoice = bail(
@@ -193,7 +208,7 @@ async function customSettings(machine: Machine): Promise<Settings> {
       options: [{ value: "auto", label: "From the release", hint: "recommended: first boot downloads much less" }, { value: "none", label: "None", hint: "the PC downloads all packages" }],
     }),
   );
-  return { ...base, source, hostname, hostnamePrefix, user, timezone, ...ssh, wifi, tailscale, netbird, t3codeChannel, installPing, layer };
+  return { ...base, source, hostname, hostnamePrefix, pcs, user, timezone, ...ssh, wifi, tailscale, netbird, t3codeChannel, installPing, layer };
 }
 
 async function bootstrappedSettings(machine: Machine): Promise<Settings> {
@@ -232,13 +247,48 @@ export function physicalSteps(settings: Settings): string {
   ].join("\n");
 }
 
+/** For several PCs: one or more USB drives. More drives, more PCs installing at once. */
+async function chooseDrives(dryRun: boolean): Promise<Drive[]> {
+  const drives = await usbDrives();
+  if (dryRun && !drives.length) drives.push(DEMO_DRIVE);
+  if (drives.length <= 1) return [await chooseDrive(dryRun)];
+  const ids = bail(
+    await p.multiselect({
+      message: "USB drives for the installer (all get erased; space picks, Enter goes on)",
+      options: drives.map((drive) => ({ value: drive.id, label: `${drive.label} (${drive.id})`, hint: drive.bytes > 256e9 ? "larger than 256 GB: is this a backup disk?" : bytes(drive.bytes) })),
+      required: true,
+    }),
+  ) as string[];
+  return drives.filter((drive) => ids.includes(drive.id));
+}
+
+async function runFleet(settings: Settings, machine: Machine, reporter: TuiReporter, drives: Drive[]): Promise<void> {
+  const count = settings.pcs ?? 2;
+  await build(settings, reporter);
+  p.log.step(`Writing ${drives.length} USB drive${drives.length > 1 ? "s" : ""}. It asks for the password of this computer.`);
+  for (const drive of drives) await flash(drive, reporter, { inline: true });
+  p.note(
+    `${physicalSteps(settings).replace("This window follows the PC from here. Leave it open.", "")}` +
+      `Do this on each of the ${count} PCs. A drive can go to the next PC when the screen of the last one goes black.\n\nThis window follows all of them from here, in one table. Leave it open.`,
+    `Your turn: start ${count} PCs`,
+  );
+  const pcs = await monitorFleet(reporter, count);
+  const named = pcs.filter((pc) => pc.name !== "t3os" && (pc.state === "ready" || pc.state === "incomplete"));
+  const connect = bail(await p.confirm({ message: `Connect all ${named.length} PCs now: ssh config, agent screens${machine.gh ? ", GitHub logins" : ""}?` }));
+  if (connect) await finishAll(settings, reporter, { github: !!machine.gh, inline: true });
+  p.outro([pc.green(`${named.length} PCs are ready.`), ...named.map((pc) => `  ssh ${pc.name}`), "  T3 Code: Settings → Environments, add each PC"].join("\n"));
+}
+
 async function runInstall(settings: Settings, machine: Machine, reporter: TuiReporter, dryRun = false): Promise<void> {
   const problems = validate(settings, willExist);
   if (problems.length) throw new InstallerError("BAD-SETTINGS", problems.join("; "));
-  const drive = await chooseDrive(dryRun);
+  const fleet = (settings.pcs ?? 1) > 1;
+  const drives = fleet ? await chooseDrives(dryRun) : [await chooseDrive(dryRun)];
+  const drive = drives[0]!;
   const plan = describePlan(settings, machine, drive);
   p.note(`${plan.lines.map((line) => `• ${line}`).join("\n")}\n\n${pc.bold("Copied to the USB drive and the PC:")}\n${plan.copied.map((line) => `  ${line}`).join("\n")}`, "The plan");
-  const go = bail(await p.confirm({ message: `Go? This erases ${drive.label} and builds the installer`, initialValue: false }));
+  if (fleet) p.log.info(`${settings.pcs} PCs from ${drives.length} USB drive${drives.length > 1 ? "s" : ""}: ${drives.map((d) => d.label).join(", ")}`);
+  const go = bail(await p.confirm({ message: `Go? This erases ${drives.map((d) => d.label).join(", ")} and builds the installer`, initialValue: false }));
   if (dryRun) {
     if (!go) return p.cancel("Dry run: nothing was saved, built or erased.");
     p.log.warn("Dry run: from here on nothing is real. No download, no build, no drive, no PC.");
@@ -251,6 +301,7 @@ async function runInstall(settings: Settings, machine: Machine, reporter: TuiRep
     p.cancel("Nothing was erased. Your settings are saved; run it again any time.");
     return;
   }
+  if (fleet) return runFleet(settings, machine, reporter, drives);
   await build(settings, reporter);
   p.log.step("Writing the USB drive. It asks for the password of this computer.");
   await flash(drive, reporter, { inline: true });

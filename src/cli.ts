@@ -13,7 +13,7 @@ import { describePlan, interactiveSetup, physicalSteps, willExist } from "./flow
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Settings, FORK, UPSTREAM, loadSettings, loadState, paths, saveSettings, validate } from "./settings";
-import { build, finish, flash, monitor, status } from "./steps";
+import { build, finish, finishAll, flash, monitor, monitorFleet, status } from "./steps";
 import { TuiReporter, bytes } from "./ui";
 import pkg from "../package.json";
 
@@ -31,8 +31,11 @@ Steps (people and agents; add --agent for one JSON event per line):
   build   [--config FILE]            download Ubuntu and the package layer, build the ISO
   flash   --drive ID --expect LABEL  erase that USB drive and write the ISO
           [--open-terminal]          agents: open the command in Terminal.app (macOS)
+          (several drives: repeat --drive and --expect, in the same order)
   monitor [--build ID] [--user U] [--name N]   follow first boot until the PC is ready
+          [--count N]                follow N PCs from one stick at once, in one table
   finish  [--config FILE] [--no-github]        ssh config, agent screens, GitHub login
+          [--all]                    every PC that monitor --count found
   status  HOST                       what a t3os PC says about itself
   secret  wifi|tailscale|netbird|claude  people: type a secret with hidden input; saved with mode 600
           in ~/.config/t3os/secrets/, never in a chat or a command line
@@ -110,8 +113,10 @@ async function main(argv: string[]): Promise<number> {
         repo: { type: "string" },
         ref: { type: "string" },
         name: { type: "string" },
-        drive: { type: "string" },
-        expect: { type: "string" },
+        drive: { type: "string", multiple: true },
+        expect: { type: "string", multiple: true },
+        count: { type: "string" },
+        all: { type: "boolean" },
         "open-terminal": { type: "boolean" },
         build: { type: "string" },
         user: { type: "string" },
@@ -159,17 +164,24 @@ async function main(argv: string[]): Promise<number> {
         break;
       }
       case "flash": {
-        if (!values.drive) throw new InstallerError("USAGE", "--drive is missing", "t3os-installer drives lists them");
-        let label = values.expect;
-        if (!label) {
-          if (agent) throw new InstallerError("NEEDS-CONFIRMATION", "--expect is missing: the label of the drive that the user said yes to", "run drives, show the user the drive, then pass its label");
-          const drive = (await usbDrives()).find((candidate) => candidate.id === values.drive);
-          if (!drive) throw new InstallerError("NO-DRIVE", `${values.drive} is not a USB drive`);
-          const yes = await p.confirm({ message: `Erase ${drive.label} (${drive.id})?`, initialValue: false });
-          if (yes !== true) return 1;
-          label = drive.label;
+        const ids = values.drive ?? [];
+        if (!ids.length) throw new InstallerError("USAGE", "--drive is missing", "t3os-installer drives lists them");
+        const labels = [...(values.expect ?? [])];
+        if (labels.length && labels.length !== ids.length)
+          throw new InstallerError("USAGE", "give one --expect for each --drive, in the same order");
+        if (!labels.length) {
+          if (agent) throw new InstallerError("NEEDS-CONFIRMATION", "--expect is missing: the label of the drive that the user said yes to", "run drives, show the user the drives, then pass one --expect LABEL for each --drive");
+          const drives = await usbDrives();
+          for (const id of ids) {
+            const drive = drives.find((candidate) => candidate.id === id);
+            if (!drive) throw new InstallerError("NO-DRIVE", `${id} is not a USB drive`);
+            const yes = await p.confirm({ message: `Erase ${drive.label} (${drive.id})?`, initialValue: false });
+            if (yes !== true) return 1;
+            labels.push(drive.label);
+          }
         }
-        await flash({ id: values.drive, label }, reporter, { inline: !agent, openTerminal: values["open-terminal"] });
+        // One drive after the other: writing two at once only shares the USB bus.
+        for (const [i, id] of ids.entries()) await flash({ id, label: labels[i]! }, reporter, { inline: !agent, openTerminal: values["open-terminal"] });
         if (agent) {
           let settings: Settings | undefined;
           try {
@@ -186,6 +198,13 @@ async function main(argv: string[]): Promise<number> {
         const override = Object.fromEntries(
           Object.entries({ buildId: values.build, user: values.user, hostname: values.name }).filter(([, value]) => value !== undefined),
         );
+        const count = values.count ? Number(values.count) : undefined;
+        if (count !== undefined && !(Number.isInteger(count) && count > 0)) throw new InstallerError("USAGE", "--count is a number of PCs, such as 10");
+        if (count) {
+          const pcs = await monitorFleet(reporter, count, override);
+          reporter.emit({ type: "result", command, ok: true, data: { pcs: pcs.map(({ name, address, state, step }) => ({ name, address, state, step })) } });
+          break;
+        }
         const ready = await monitor(reporter, override);
         reporter.emit({ type: "result", command, ok: true, data: ready });
         break;
@@ -193,6 +212,12 @@ async function main(argv: string[]): Promise<number> {
       case "finish": {
         const settings = loadSettings(values.config);
         const github = !values["no-github"] && !!Bun.which("gh");
+        if (values.all) {
+          const result = await finishAll(settings, reporter, { github, inline: !agent });
+          reporter.emit({ type: "result", command, ok: result.failed.length === 0, data: result });
+          if (result.failed.length) return 1;
+          break;
+        }
         await finish(settings, reporter, { github, inline: !agent });
         reporter.emit({ type: "result", command, ok: true, data: { host: settings.hostname ?? loadState().hostname } });
         break;

@@ -38,6 +38,8 @@ export interface Settings {
   installPing: boolean;
   /** crypt(3) SHA-512 hash for the PC's own keyboard. Locked without it. */
   passwordHash?: string;
+  /** how many PCs this stick sets up, for monitor and finish (Several PCs) */
+  pcs?: number;
   /** "auto": the release's package layer. "none", or the path of a layer file. */
   layer: string;
 }
@@ -160,6 +162,8 @@ export interface State {
   user?: string;
   sshIdentity?: string;
   address?: string;
+  /** the PCs of a fleet: host name -> address (monitor --count) */
+  pcs?: Record<string, string>;
 }
 
 export function loadState(file = paths.state): State {

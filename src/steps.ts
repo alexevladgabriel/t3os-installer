@@ -9,6 +9,7 @@ import { InstallerError, type Reporter } from "./events";
 import { parseBuilt, parseFlashStatus, parseWaitLine } from "./parse";
 import { capture, interactive, stream } from "./proc";
 import { type Settings, type State, buildEnv, expandHome, loadState, paths, saveState, shellQuote, validate } from "./settings";
+import { type Pc, findScript, followFleet, sshProbe } from "./fleet";
 import { prepareSource } from "./source";
 
 /** Makes ~/.ssh/t3os when it is the chosen key, and puts its public half in authorized_keys. */
@@ -189,47 +190,132 @@ export function sshConfigWith(config: string, entry: { name: string; address: st
   return `${config.trimEnd()}${config.trim() ? "\n\n" : ""}${block.join("\n")}\n`;
 }
 
+/** Adds or updates the Host blocks of these PCs in ~/.ssh/config, with one backup. */
+function addToSshConfig(settings: Settings, reporter: Reporter, pcs: { name: string; address: string }[]): void {
+  const sshConfig = join(paths.home, ".ssh", "config");
+  const before = existsSync(sshConfig) ? readFileSync(sshConfig, "utf8") : "";
+  const identity = settings.sshIdentity && expandHome(settings.sshIdentity);
+  let after = before;
+  for (const pc of pcs) after = sshConfigWith(after, { name: pc.name, address: pc.address, user: settings.user, identity });
+  if (after === before) return;
+  mkdirSync(dirname(sshConfig), { recursive: true, mode: 0o700 });
+  if (before) writeFileSync(`${sshConfig}.t3os-installer.bak`, before, { mode: 0o600 });
+  writeFileSync(sshConfig, after, { mode: 0o600 });
+  for (const pc of pcs) reporter.emit({ type: "info", step: "finish", message: `~/.ssh/config: ${pc.name} -> ${pc.address}` });
+}
+
+/** Never send logins to a PC that is not ours: its host name and build ID must match. */
+async function checkPc(name: string, buildId: string, reporter: Reporter): Promise<void> {
+  const check = await capture(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", name, "hostname; cat /etc/t3os/build-id"]);
+  const [host, id] = check.out.split("\n").map((line) => line.trim());
+  if (check.code !== 0 || id !== buildId || host !== name)
+    throw new InstallerError("WRONG-PC", `${name} answered "${host ?? ""}" with build "${id ?? check.err}", not ${name} with ${buildId}`, "do not send logins to it; check the address");
+  reporter.emit({ type: "info", step: "finish", message: `${host} has build ${id}` });
+}
+
+async function desktopPc(name: string, stickDir: string, reporter: Reporter): Promise<void> {
+  const tail: string[] = [];
+  const code = await stream(["bash", join(stickDir, "desktop.sh"), name], (line) => {
+    tail.push(line);
+    if (tail.length > 5) tail.shift();
+    reporter.emit({ type: "log", step: "finish", line: `${name}: ${line}` });
+  });
+  if (code !== 0) throw new InstallerError("DESKTOP-FAILED", `${name}: desktop.sh exited ${code}: ${tail.join(" / ")}`);
+}
+
+async function githubPc(settings: Settings, name: string, stickDir: string, reporter: Reporter, inline: boolean): Promise<void> {
+  const sign = (await capture(["git", "config", "--global", "commit.gpgsign"])).out === "true";
+  const env = { GIT_NAME: settings.fullName, SIGN: sign ? "1" : undefined };
+  reporter.emit({ type: "progress", step: "finish", percent: -1, message: `${name}: GitHub login (github.sh)` });
+  const cmd = ["bash", join(stickDir, "github.sh"), name];
+  const code = inline
+    ? await interactive(cmd, { env })
+    : await stream(cmd, (line) => {
+        const url = /https:\/\/github\.com\/login\/device\S*/.exec(line)?.[0];
+        if (url || /\b[A-Z0-9]{4}-[A-Z0-9]{4}\b/.test(line)) reporter.emit({ type: "need", need: "browser", message: `${name}: ${line.trim()}`, url });
+        else reporter.emit({ type: "log", step: "finish", line: `${name}: ${line}` });
+      }, { env });
+  if (code !== 0) reporter.emit({ type: "warn", step: "finish", message: `${name}: github.sh exited ${code}; run it again later: it skips what works` });
+}
+
 /** After first boot: ssh config, a check that it is the right PC, agent screens, GitHub. */
 export async function finish(settings: Settings, reporter: Reporter, options: { github: boolean; inline: boolean }): Promise<void> {
   const state = loadState();
   const name = settings.hostname ?? state.hostname;
   if (!state.address || !name || !state.stickDir || !state.buildId) throw new InstallerError("NOT-READY", "the PC is not ready yet", "run monitor first");
   reporter.emit({ type: "step", step: "finish", state: "start", message: `connecting ${name}` });
-  const sshConfig = join(paths.home, ".ssh", "config");
-  const before = existsSync(sshConfig) ? readFileSync(sshConfig, "utf8") : "";
-  const identity = settings.sshIdentity && expandHome(settings.sshIdentity);
-  const after = sshConfigWith(before, { name, address: state.address, user: settings.user, identity });
-  if (after !== before) {
-    mkdirSync(dirname(sshConfig), { recursive: true, mode: 0o700 });
-    if (before) writeFileSync(`${sshConfig}.t3os-installer.bak`, before, { mode: 0o600 });
-    writeFileSync(sshConfig, after, { mode: 0o600 });
-    reporter.emit({ type: "info", step: "finish", message: `~/.ssh/config: ${name} -> ${state.address}` });
-  }
-  const check = await capture(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", name, "hostname; cat /etc/t3os/build-id"]);
-  const [host, id] = check.out.split("\n").map((line) => line.trim());
-  if (check.code !== 0 || id !== state.buildId)
-    throw new InstallerError("WRONG-PC", `${name} answered "${host ?? ""}" with build "${id ?? check.err}", not ${state.buildId}`, "do not send logins to it; check the address");
-  reporter.emit({ type: "info", step: "finish", message: `${host} has build ${id}` });
-
+  addToSshConfig(settings, reporter, [{ name, address: state.address }]);
+  await checkPc(name, state.buildId, reporter);
   reporter.emit({ type: "progress", step: "finish", percent: -1, message: "agent screens (desktop.sh)" });
-  const desktop = await stream(["bash", join(state.stickDir, "desktop.sh"), name], (line) => reporter.emit({ type: "log", step: "finish", line }));
-  if (desktop !== 0) throw new InstallerError("DESKTOP-FAILED", `desktop.sh exited ${desktop}`);
-
-  if (options.github) {
-    const sign = (await capture(["git", "config", "--global", "commit.gpgsign"])).out === "true";
-    const env = { GIT_NAME: settings.fullName, SIGN: sign ? "1" : undefined };
-    reporter.emit({ type: "progress", step: "finish", percent: -1, message: "GitHub login for the PC (github.sh)" });
-    const cmd = ["bash", join(state.stickDir, "github.sh"), name];
-    const code = options.inline
-      ? await interactive(cmd, { env })
-      : await stream(cmd, (line) => {
-          const url = /https:\/\/github\.com\/login\/device\S*/.exec(line)?.[0];
-          if (url || /\b[A-Z0-9]{4}-[A-Z0-9]{4}\b/.test(line)) reporter.emit({ type: "need", need: "browser", message: line.trim(), url });
-          else reporter.emit({ type: "log", step: "finish", line });
-        }, { env });
-    if (code !== 0) reporter.emit({ type: "warn", step: "finish", message: `github.sh exited ${code}; run it again later: it skips what works` });
-  }
+  await desktopPc(name, state.stickDir, reporter);
+  if (options.github) await githubPc(settings, name, state.stickDir, reporter, options.inline);
   reporter.emit({ type: "step", step: "finish", state: "done", message: `${name} is ready: ssh ${name}` });
+}
+
+/**
+ * Every PC that monitor --count found: one ssh config entry each, the right-PC check, the
+ * agent screens on 4 PCs at a time, then the GitHub logins one by one (each one is a code in
+ * the browser). A PC that fails does not stop the others; the result names it.
+ */
+export async function finishAll(settings: Settings, reporter: Reporter, options: { github: boolean; inline: boolean }): Promise<{ ready: string[]; failed: string[] }> {
+  const state = loadState();
+  const pcs = Object.entries(state.pcs ?? {}).map(([name, address]) => ({ name, address }));
+  if (!pcs.length || !state.stickDir || !state.buildId) throw new InstallerError("NOT-READY", "no PCs to connect", "run monitor --count N first");
+  const { stickDir, buildId } = state;
+  reporter.emit({ type: "step", step: "finish", state: "start", message: `connecting ${pcs.length} PCs` });
+  addToSshConfig(settings, reporter, pcs);
+  const failed: string[] = [];
+  const ready: string[] = [];
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(4, pcs.length) }, async () => {
+      while (next < pcs.length) {
+        const pc = pcs[next++]!;
+        try {
+          reporter.emit({ type: "pc", pc: pc.name, address: pc.address, state: "installing", step: "agent screens", minutes: 0 });
+          await checkPc(pc.name, buildId, reporter);
+          await desktopPc(pc.name, stickDir, reporter);
+          ready.push(pc.name);
+          reporter.emit({ type: "pc", pc: pc.name, address: pc.address, state: "ready", step: "connected", minutes: 0 });
+        } catch (error) {
+          failed.push(pc.name);
+          const message = error instanceof InstallerError ? error.message : String(error);
+          reporter.emit({ type: "pc", pc: pc.name, address: pc.address, state: "incomplete", step: message.slice(0, 120), minutes: 0 });
+        }
+      }
+    }),
+  );
+  if (options.github) for (const name of ready) await githubPc(settings, name, stickDir, reporter, options.inline);
+  reporter.emit({
+    type: "step",
+    step: "finish",
+    state: failed.length ? "fail" : "done",
+    message: failed.length ? `${ready.length} connected, ${failed.length} not: ${failed.join(", ")}` : `${ready.length} PCs are ready: ssh ${ready[0]} and the others`,
+  });
+  return { ready, failed };
+}
+
+/** monitor --count N: follows every PC of the last build until N are ready. */
+export async function monitorFleet(reporter: Reporter, count: number, override: Partial<State> = {}): Promise<Pc[]> {
+  const state = { ...loadState(), ...override };
+  if (!state.buildId || !state.user || !state.stickDir) throw new InstallerError("NO-BUILD", "no build to wait for", "run the build first, or pass --build and --user");
+  reporter.emit({ type: "step", step: "boot", state: "start", message: `waiting for ${count} PCs: start them from the USB drives` });
+  const pcs = await followFleet(reporter, {
+    buildId: state.buildId,
+    count,
+    probe: sshProbe(state.user, state.sshIdentity, Date.now()),
+    discover: findScript(state.stickDir),
+  });
+  const done = pcs.filter((pc) => pc.state === "ready" || pc.state === "incomplete");
+  saveState({ pcs: Object.fromEntries(done.filter((pc) => pc.name !== "t3os").map((pc) => [pc.name, pc.address])) });
+  const incomplete = done.filter((pc) => pc.state === "incomplete");
+  for (const pc of incomplete) reporter.emit({ type: "warn", step: "boot", message: `${pc.name}: ready, but ${pc.step}` });
+  if (done.length < count) {
+    reporter.emit({ type: "step", step: "boot", state: "fail", message: `${done.length} of ${count} PCs are ready` });
+    throw new InstallerError("NOT-READY", `only ${done.length} of ${count} PCs were ready in time`, "look at the screens of the others; Known catches in the t3os README has the fixes");
+  }
+  reporter.emit({ type: "step", step: "boot", state: "done", message: `${done.length} PCs are ready${incomplete.length ? ` (${incomplete.length} with something missing)` : ""}` });
+  return pcs;
 }
 
 /** What the PC says about itself: version, updates, hardware, failed checks. */
