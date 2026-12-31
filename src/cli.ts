@@ -1,0 +1,231 @@
+#!/usr/bin/env bun
+// t3os-installer: makes a t3os USB stick and follows the PC until it is ready.
+// People: run it with no command, and pick Bootstrapped or Custom.
+// Agents: run each command with --agent, read one JSON event per line. See AGENTS.md.
+
+import { parseArgs } from "node:util";
+import * as p from "@clack/prompts";
+import pc from "picocolors";
+import { detect, proposeSettings, usbDrives } from "./detect";
+import { InstallerError, JsonReporter, type Reporter } from "./events";
+import { describePlan, interactiveSetup, physicalSteps, willExist } from "./flows";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { type Settings, FORK, UPSTREAM, loadSettings, loadState, paths, saveSettings, validate } from "./settings";
+import { build, finish, flash, monitor, status } from "./steps";
+import { TuiReporter, bytes } from "./ui";
+import pkg from "../package.json";
+
+const HELP = `t3os-installer ${pkg.version}: make a t3os USB stick and follow the PC until it is ready
+
+People:
+  t3os-installer                     guided setup: Bootstrapped or Custom
+
+Steps (people and agents; add --agent for one JSON event per line):
+  plan    [--source fork|upstream] [--repo owner/name] [--ref REF] [--name NAME] [--out FILE]
+          read this computer and write the settings (default ${paths.settings.replace(paths.home, "~")})
+  drives  list the USB drives that can take the installer
+  build   [--config FILE]            download Ubuntu and the package layer, build the ISO
+  flash   --drive ID --expect LABEL  erase that USB drive and write the ISO
+          [--open-terminal]          agents: open the command in Terminal.app (macOS)
+  monitor [--build ID] [--user U] [--name N]   follow first boot until the PC is ready
+  finish  [--config FILE] [--no-github]        ssh config, agent screens, GitHub login
+  status  HOST                       what a t3os PC says about itself
+  secret  wifi|tailscale|claude      people: type a secret with hidden input; saved with mode 600
+          in ~/.config/t3os/secrets/, never in a chat or a command line
+
+Options:
+  --agent      no prompts; JSON events on stdout (see AGENTS.md)
+  --verbose    show every line of the t3os scripts
+  --help, --version
+`;
+
+function sourceFrom(values: Record<string, unknown>): Settings["source"] {
+  const kind = (values.source as string | undefined) ?? "fork";
+  if (kind !== "fork" && kind !== "upstream") throw new InstallerError("USAGE", "--source is fork or upstream");
+  const base = kind === "fork" ? FORK : UPSTREAM;
+  return { kind, repo: (values.repo as string | undefined) ?? base.repo, ref: (values.ref as string | undefined) ?? base.ref };
+}
+
+async function plan(values: Record<string, unknown>, reporter: Reporter): Promise<void> {
+  reporter.emit({ type: "step", step: "detect", state: "start", message: "reading this computer" });
+  const machine = await detect();
+  reporter.emit({ type: "step", step: "detect", state: "done", message: `${machine.os} ${machine.arch}, ${machine.user}` });
+  const settings = proposeSettings(machine, sourceFrom(values));
+  if (values.name) settings.hostname = values.name as string;
+  const problems = validate(settings, willExist);
+  const file = saveSettings(settings, (values.out as string | undefined) ?? paths.settings);
+  const { lines, copied } = describePlan(settings, machine);
+  if (!reporter.agent) {
+    p.note(`${lines.map((line) => `• ${line}`).join("\n")}\n\n${pc.bold("Copied:")} ${copied.join(", ")}\n${pc.dim(`settings: ${file}`)}`, "The plan");
+    for (const problem of problems) p.log.warn(problem);
+  }
+  reporter.emit({
+    type: "result",
+    command: "plan",
+    ok: problems.length === 0,
+    data: {
+      settingsFile: file,
+      settings,
+      plan: lines,
+      copied,
+      problems,
+      drives: machine.drives,
+      wifiNetworks: machine.wifi,
+      machine: {
+        os: machine.os,
+        arch: machine.arch,
+        user: machine.user,
+        timezone: machine.timezone,
+        github: machine.gh,
+        tailscale: machine.tailscale,
+        claude: { proxyIsLocal: machine.claude.proxyIsLocal, hasProxy: !!machine.claude.proxy, apiKey: machine.claude.apiKey },
+        codex: machine.codex,
+        missingTools: machine.missingTools,
+        earlierDownloads: !!machine.earlierDownloads,
+      },
+      next: "Show the plan to the user. Ask only for the PC's name and a yes for the USB drive, then run build.",
+    },
+  });
+}
+
+async function main(argv: string[]): Promise<number> {
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: argv,
+      allowPositionals: true,
+      options: {
+        agent: { type: "boolean" },
+        verbose: { type: "boolean", short: "v" },
+        help: { type: "boolean", short: "h" },
+        version: { type: "boolean" },
+        config: { type: "string" },
+        out: { type: "string" },
+        source: { type: "string" },
+        repo: { type: "string" },
+        ref: { type: "string" },
+        name: { type: "string" },
+        drive: { type: "string" },
+        expect: { type: "string" },
+        "open-terminal": { type: "boolean" },
+        build: { type: "string" },
+        user: { type: "string" },
+        "no-github": { type: "boolean" },
+      },
+    });
+  } catch (error) {
+    process.stderr.write(`${(error as Error).message}\n\n${HELP}`);
+    return 2;
+  }
+  const { values, positionals } = parsed;
+  if (values.help) return process.stdout.write(HELP), 0;
+  if (values.version) return process.stdout.write(`${pkg.version}\n`), 0;
+  const [command, ...rest] = positionals;
+  const agent = !!values.agent;
+  const reporter: Reporter = agent ? new JsonReporter() : new TuiReporter(values.verbose);
+
+  if (!command) {
+    if (agent) {
+      reporter.emit({ type: "error", code: "USAGE", message: "agents run one command at a time: plan, build, flash, monitor, finish", hint: "see AGENTS.md" });
+      return 2;
+    }
+    if (!process.stdin.isTTY) return process.stdout.write(HELP), 2;
+    await interactiveSetup({ verbose: values.verbose });
+    return Number(process.exitCode ?? 0);
+  }
+
+  try {
+    switch (command) {
+      case "plan":
+        await plan(values, reporter);
+        break;
+      case "drives": {
+        const drives = await usbDrives();
+        if (!agent) for (const drive of drives) p.log.info(`${drive.id}  ${drive.label}  (${bytes(drive.bytes)})`);
+        if (!agent && !drives.length) p.log.warn("no USB drive is plugged in");
+        reporter.emit({ type: "result", command, ok: true, data: { drives } });
+        break;
+      }
+      case "build": {
+        const state = await build(loadSettings(values.config), reporter);
+        reporter.emit({ type: "result", command, ok: true, data: state });
+        break;
+      }
+      case "flash": {
+        if (!values.drive) throw new InstallerError("USAGE", "--drive is missing", "t3os-installer drives lists them");
+        let label = values.expect;
+        if (!label) {
+          if (agent) throw new InstallerError("NEEDS-CONFIRMATION", "--expect is missing: the label of the drive that the user said yes to", "run drives, show the user the drive, then pass its label");
+          const drive = (await usbDrives()).find((candidate) => candidate.id === values.drive);
+          if (!drive) throw new InstallerError("NO-DRIVE", `${values.drive} is not a USB drive`);
+          const yes = await p.confirm({ message: `Erase ${drive.label} (${drive.id})?`, initialValue: false });
+          if (yes !== true) return 1;
+          label = drive.label;
+        }
+        await flash({ id: values.drive, label }, reporter, { inline: !agent, openTerminal: values["open-terminal"] });
+        if (agent) {
+          let settings: Settings | undefined;
+          try {
+            settings = loadSettings(values.config);
+          } catch {
+            settings = undefined;
+          }
+          reporter.emit({ type: "need", need: "physical", message: settings ? physicalSteps(settings) : "Start the PC from the USB drive." });
+        }
+        reporter.emit({ type: "result", command, ok: true });
+        break;
+      }
+      case "monitor": {
+        const override = Object.fromEntries(
+          Object.entries({ buildId: values.build, user: values.user, hostname: values.name }).filter(([, value]) => value !== undefined),
+        );
+        const ready = await monitor(reporter, override);
+        reporter.emit({ type: "result", command, ok: true, data: ready });
+        break;
+      }
+      case "finish": {
+        const settings = loadSettings(values.config);
+        const github = !values["no-github"] && !!Bun.which("gh");
+        await finish(settings, reporter, { github, inline: !agent });
+        reporter.emit({ type: "result", command, ok: true, data: { host: settings.hostname ?? loadState().hostname } });
+        break;
+      }
+      case "status": {
+        const host = rest[0] ?? loadState().hostname;
+        if (!host) throw new InstallerError("USAGE", "status needs the name or address of a PC");
+        const text = await status(host, reporter);
+        if (!agent) p.note(text, host);
+        reporter.emit({ type: "result", command, ok: true, data: { host, info: text } });
+        break;
+      }
+      case "secret": {
+        const name = rest[0];
+        if (!name || !/^(wifi|tailscale|claude)$/.test(name)) throw new InstallerError("USAGE", "secret wifi, secret tailscale or secret claude");
+        if (agent || !process.stdin.isTTY)
+          throw new InstallerError("NEEDS-USER", "a secret is typed by the user, in their own terminal", `ask the user to run: t3os-installer secret ${name}`);
+        const value = await p.password({ message: `${name} (hidden; saved in ${join(paths.secrets, name).replace(paths.home, "~")})` });
+        if (p.isCancel(value) || !value) return 1;
+        mkdirSync(paths.secrets, { recursive: true, mode: 0o700 });
+        writeFileSync(join(paths.secrets, name), `${value}\n`, { mode: 0o600 });
+        p.log.success(`saved. Put "${join(paths.secrets, name)}" in t3os.json, not the value.`);
+        break;
+      }
+      default:
+        throw new InstallerError("USAGE", `unknown command "${command}"`, "t3os-installer --help");
+    }
+    return 0;
+  } catch (error) {
+    const known = error instanceof InstallerError;
+    reporter.emit({
+      type: "error",
+      code: known ? error.code : "UNEXPECTED",
+      message: known ? error.message : ((error as Error).stack ?? String(error)),
+      hint: known ? error.hint : undefined,
+    });
+    if (agent) reporter.emit({ type: "result", command, ok: false });
+    return known && error.code === "USAGE" ? 2 : 1;
+  }
+}
+
+process.exit(await main(Bun.argv.slice(2)));
