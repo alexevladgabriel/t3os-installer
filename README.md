@@ -58,11 +58,53 @@ Secrets never go into the settings or a command line. The prompts save them in
 `~/.config/t3os/secrets/` with mode 600, and `t3os-installer secret wifi` does the same on
 its own.
 
+### Many PCs at once
+
+Pick "Several PCs" in Custom and say how many. Every PC from that stick names itself
+`<prefix>-<last 4 of its MAC>`. You can pick several USB drives: more drives, more PCs
+installing at the same time (a drive can go to the next PC when the screen of the last one
+goes black). Then one table follows all PCs, and one step connects them all:
+
+```
+◇  waiting for 3 PCs: start them from the USB drives
+│  2 of 3 PCs done, 1 with something missing
+│  ◇ t3os-aa01        192.168.1.51      14 min  ready: ssh sam@t3os-aa01
+│  ▲ t3os-bb02        192.168.1.52      16 min  ready: ssh sam@t3os-bb02 (NetBird not joined: ...)
+│  ◒ t3os-cc03        192.168.1.53       9 min  installing dev tools (slow)
+```
+
+The same as commands: `flash --drive disk11 --drive disk12`, `monitor --count 10`,
+`finish --all` (agent screens on 4 PCs at a time, then the GitHub logins one by one).
+
+### Network install (PXE), no USB drive
+
+`t3os-installer serve --count 10` lets the PCs boot the installer from this computer:
+
+1. It takes Ubuntu's signed shim and netboot grub from the ISO's own packages (Secure Boot
+   can stay on), and the ISO's kernel and boot menu.
+2. dnsmasq answers only network-boot requests (proxy DHCP: your router keeps handing out
+   addresses) and serves those files over TFTP.
+3. The PC's kernel downloads the ISO over HTTP from here, and t3os installs as from a USB
+   drive: the disk menu, then Ubuntu.
+4. When the PCs have the installer, the server stops, and the table follows them.
+
+Needs `dnsmasq` (`brew install dnsmasq`, or `apt install dnsmasq`), `sudo` for it, a cable,
+network boot turned on in each PC's firmware, and 8 GB of RAM in each PC: it holds the 4 GB
+installer in memory while Ubuntu installs. A PC that has the installer is ignored from then on,
+so after the install it starts from its disk, also while the server still serves other PCs.
+
+Checked in a virtual PC (QEMU, UEFI): network boot of Ubuntu's signed shim and grub, the ISO
+over HTTP, the disk menu with an empty disk and one with data, and Ubuntu copying onto the
+empty one while the other stayed unchanged. Not checked yet: dnsmasq's proxy DHCP on a real
+network (QEMU has its own DHCP), Secure Boot over the network, and real PCs. **The ISO holds your keys and travels
+unencrypted over your network:** it goes only to PCs that network-booted from this server
+(by MAC), and only while it runs. Use it on your own network, with keys that work once.
+
 ### Which t3os
 
 | Source | What | When |
 |---|---|---|
-| `fork` (default) | [alexevladgabriel/t3os](https://github.com/alexevladgabriel/t3os), branch `feat/netbird` | The installer lists the disks and asks which one. A disk with data needs the word ERASE; the others stay as they are. For a PC that keeps Windows on another disk. Can also join NetBird |
+| `fork` (default) | [alexevladgabriel/t3os](https://github.com/alexevladgabriel/t3os), branch `installer` (disk menu, NetBird, network installs) | The installer lists the disks and asks which one. A disk with data needs the word ERASE; the others stay as they are. For a PC that keeps Windows on another disk. Can also join NetBird |
 | `upstream` | The newest [pingdotgg/t3os](https://github.com/pingdotgg/t3os) release, checked against its checksum and GitHub's attestation | The installer takes the only internal disk. Disconnect the others |
 
 A fork checkout has no package layer of its own, so it uses the upstream release's layer of

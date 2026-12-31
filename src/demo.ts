@@ -40,7 +40,7 @@ const PHYSICAL = [
 
 function script(): Beat[] {
   return [
-    { wait: 0, event: { type: "step", step: "source", state: "start", message: "getting t3os from alexevladgabriel/t3os (feat/netbird)" } },
+    { wait: 0, event: { type: "step", step: "source", state: "start", message: "getting t3os from alexevladgabriel/t3os (installer)" } },
     { wait: 700, event: { type: "info", step: "source", message: "t3os v0.0.9: checksum matches" } },
     { wait: 300, event: { type: "step", step: "source", state: "done", message: "t3os 0.0.9 (b0fd5ac) from alexevladgabriel/t3os" } },
     { wait: 200, event: { type: "step", step: "download", state: "start", message: "Ubuntu 26.04 and the package layer (about 4 GB)" } },

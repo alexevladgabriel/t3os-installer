@@ -2,7 +2,7 @@
 // progress bars (ui.ts). Agents get one JSON object per line (--agent), so they can run a
 // step in the background and tell their user what happens.
 
-export type StepId = "detect" | "source" | "download" | "build" | "flash" | "boot" | "finish" | "status";
+export type StepId = "detect" | "source" | "download" | "build" | "flash" | "serve" | "boot" | "finish" | "status";
 
 export type Need =
   | "confirm" // the user has to say yes to something that cannot be undone

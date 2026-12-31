@@ -9,6 +9,7 @@ import pc from "picocolors";
 import { detect, proposeSettings, usbDrives } from "./detect";
 import { InstallerError, JsonReporter, type Reporter } from "./events";
 import { playDemo } from "./demo";
+import { serve } from "./pxe";
 import { describePlan, interactiveSetup, physicalSteps, willExist } from "./flows";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -36,6 +37,9 @@ Steps (people and agents; add --agent for one JSON event per line):
           [--count N]                follow N PCs from one stick at once, in one table
   finish  [--config FILE] [--no-github]        ssh config, agent screens, GitHub login
           [--all]                    every PC that monitor --count found
+  serve   [--count N] [--port 8080] [--interface en0] [--open] [--no-monitor] [--open-terminal]
+          network install (PXE): PCs boot the installer from this computer, no USB drive.
+          Needs dnsmasq and a cable. Then follows the N PCs like monitor --count
   status  HOST                       what a t3os PC says about itself
   secret  wifi|tailscale|netbird|claude  people: type a secret with hidden input; saved with mode 600
           in ~/.config/t3os/secrets/, never in a chat or a command line
@@ -117,6 +121,10 @@ async function main(argv: string[]): Promise<number> {
         expect: { type: "string", multiple: true },
         count: { type: "string" },
         all: { type: "boolean" },
+        port: { type: "string" },
+        interface: { type: "string" },
+        open: { type: "boolean" },
+        "no-monitor": { type: "boolean" },
         "open-terminal": { type: "boolean" },
         build: { type: "string" },
         user: { type: "string" },
@@ -220,6 +228,45 @@ async function main(argv: string[]): Promise<number> {
         }
         await finish(settings, reporter, { github, inline: !agent });
         reporter.emit({ type: "result", command, ok: true, data: { host: settings.hostname ?? loadState().hostname } });
+        break;
+      }
+      case "serve": {
+        const state = loadState();
+        if (!state.iso) throw new InstallerError("NO-BUILD", "nothing to serve", "run the build first");
+        let settings: Settings | undefined;
+        try {
+          settings = loadSettings(values.config);
+        } catch {
+          settings = undefined;
+        }
+        const count = Number(values.count ?? settings?.pcs ?? 1);
+        const port = Number(values.port ?? 8080);
+        if (!Number.isInteger(count) || count < 1) throw new InstallerError("USAGE", "--count is a number of PCs, such as 10");
+        if (!Number.isInteger(port) || port < 1 || port > 65535) throw new InstallerError("USAGE", "--port is a port number, such as 8080");
+        if (!agent) {
+          p.note(
+            [
+              `Network install for ${count} PC${count > 1 ? "s" : ""}, from this computer.`,
+              "",
+              `The installer holds the SSH host key${settings?.wifi ? ", the Wi-Fi password" : ""}${settings?.tailscale ? ", the Tailscale key" : ""}${settings?.netbird ? ", the NetBird key" : ""}.`,
+              values.open
+                ? "With --open, anyone on this network who asks gets it while the server runs."
+                : "It goes only to PCs that network-booted from this server, but it travels unencrypted over the network.",
+              "Use it on your own network, with a cable. It stops by itself when the PCs have the installer.",
+              "",
+              "dnsmasq needs the password of this computer (sudo).",
+            ].join("\n"),
+            "Before it starts",
+          );
+          const yes = await p.confirm({ message: "Start the network install?", initialValue: false });
+          if (yes !== true) return 1;
+        }
+        const pcs = await serve(reporter, { iso: state.iso, count, port, iface: values.interface, open: !!values.open, inline: !agent, openTerminal: values["open-terminal"] });
+        reporter.emit({ type: "info", step: "serve", message: `${pcs.length} PCs have the installer: ${pcs.join(", ")}` });
+        if (!values["no-monitor"]) {
+          const fleet = await monitorFleet(reporter, count);
+          reporter.emit({ type: "result", command, ok: true, data: { served: pcs, pcs: fleet.map(({ name, address, state, step }) => ({ name, address, state, step })) } });
+        } else reporter.emit({ type: "result", command, ok: true, data: { served: pcs } });
         break;
       }
       case "status": {

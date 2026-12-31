@@ -59,6 +59,18 @@ checkout. `bunx t3os-installer demo --agent --fast` prints the events of a whole
    show them the code.
 7. Later: `status --agent HOST` prints what the PC says about itself (`t3os info`).
 
+**Several PCs** (`pcs` and `hostnamePrefix` in `t3os.json`): flash several drives with one
+`--drive ID --expect LABEL` pair each, run `monitor --agent --count N`, then
+`finish --agent --all`. `pc` events say how each PC is doing; tell the user when one is
+ready or has something missing. Tailscale and NetBird keys must be reusable then.
+
+**Network install:** `serve --agent --count N [--open-terminal]` instead of `flash`. It
+needs dnsmasq and sudo, so you get `need: terminal` with the command that starts dnsmasq;
+then `need: physical` for the PCs (cable, boot menu, network boot). It ends when N PCs have
+the installer, then follows them like `monitor --count N` (`--no-monitor` to stop there).
+Tell the user that the ISO, with their keys, travels over their network while it runs, and that
+each PC needs 8 GB of RAM (it holds the installer in memory).
+
 ### Events
 
 Every line has `time` (ISO 8601, UTC) and `type`:
@@ -69,17 +81,19 @@ Every line has `time` (ISO 8601, UTC) and `type`:
 | `progress` | `step`, `percent` (0-100, or -1 when there is no percent), `message` | how far it is |
 | `info`, `warn` | `step?`, `message` | something to know; `warn` may need a word to the user |
 | `log` | `step`, `line` | a raw line from a t3os script, for when something fails |
+| `pc` | `pc` (name, MAC or address), `address`, `state` (booted, downloading, installing, ready, incomplete, lost), `step`, `minutes` | one PC of several |
 | `need` | `need` (confirm, secret, physical, terminal, browser), `message`, `command?`, `url?` | the user has to do something |
 | `result` | `command`, `ok`, `data?` | the last line of each command |
 | `error` | `code`, `message`, `hint?` | why it stopped |
 
-Steps: `detect`, `source`, `download`, `build`, `flash`, `boot`, `finish`, `status`.
+Steps: `detect`, `source`, `download`, `build`, `flash`, `serve`, `boot`, `finish`, `status`.
 
 Exit codes: 0 done, 1 failed (see the `error` event), 2 wrong command line.
 
 Error codes include `NO-SETTINGS`, `BAD-SETTINGS`, `NO-RELEASE`, `BAD-CHECKSUM`, `NO-REF`,
 `FETCH-FAILED`, `BUILD-FAILED`, `NO-BUILD`, `NO-DRIVE`, `DRIVE-CHANGED`, `NEEDS-CONFIRMATION`,
 `NEEDS-USER`, `FLASH-FAILED`, `FLASH-TIMEOUT`, `NOT-READY`, `WRONG-PC`, `DESKTOP-FAILED`,
+`NO-DNSMASQ`, `BAD-DNSMASQ`, `DNSMASQ-STOPPED`, `PORT-IN-USE`, `NO-SUDO`, `NO-NETWORK`, `BAD-ISO`, `BAD-DEB`,
 `NO-ANSWER` and `USAGE`. A code never changes its meaning.
 
 ## Change this repo

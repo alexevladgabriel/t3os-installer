@@ -45,8 +45,8 @@ export interface Settings {
 }
 
 export const UPSTREAM: Source = { kind: "upstream", repo: "pingdotgg/t3os", ref: "latest" };
-/** feat/netbird has the disk menu (feat/choose-disk) and NetBird. */
-export const FORK: Source = { kind: "fork", repo: "alexevladgabriel/t3os", ref: "feat/netbird" };
+/** "installer" follows the newest of feat/choose-disk (disk menu), feat/netbird, feat/netboot. */
+export const FORK: Source = { kind: "fork", repo: "alexevladgabriel/t3os", ref: "installer" };
 
 const home = homedir();
 export const paths = {
