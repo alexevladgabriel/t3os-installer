@@ -32,7 +32,8 @@ Run it with no command and pick one:
   time zone, Wi-Fi, T3 Code channel, Claude and Codex. It asks only which t3os, the PC's name,
   the network, and the USB drive. Then it shows one plan and waits for your "go".
 - **Custom installation.** Every setting, with the same answers as defaults: the source and
-  its branch or release, one PC or several, login, time zone, SSH key, Wi-Fi, Tailscale,
+  its branch or release, one PC or several, login, time zone, SSH key, Wi-Fi, Tailscale and/or
+  NetBird (NetBird's own service or a self-hosted one),
   T3 Code channel, the install ping, and the package layer.
 - **Follow a PC that is installing**, and **Check a t3os PC**.
 
@@ -61,7 +62,7 @@ its own.
 
 | Source | What | When |
 |---|---|---|
-| `fork` (default) | [alexevladgabriel/t3os](https://github.com/alexevladgabriel/t3os), branch `feat/choose-disk` | The installer lists the disks and asks which one. A disk with data needs the word ERASE; the others stay as they are. For a PC that keeps Windows on another disk |
+| `fork` (default) | [alexevladgabriel/t3os](https://github.com/alexevladgabriel/t3os), branch `feat/netbird` | The installer lists the disks and asks which one. A disk with data needs the word ERASE; the others stay as they are. For a PC that keeps Windows on another disk. Can also join NetBird |
 | `upstream` | The newest [pingdotgg/t3os](https://github.com/pingdotgg/t3os) release, checked against its checksum and GitHub's attestation | The installer takes the only internal disk. Disconnect the others |
 
 A fork checkout has no package layer of its own, so it uses the upstream release's layer of

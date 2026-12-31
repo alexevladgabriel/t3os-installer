@@ -24,7 +24,7 @@ checkout. `bunx t3os-installer demo --agent --fast` prints the events of a whole
   picks one; a disk with data needs the word ERASE. Tell the user which disk to pick if they
   told you (for example "the empty KINGSTON"). With `upstream`, the PC's only internal disk is
   erased: they must disconnect every disk that they want to keep.
-- **Secrets never go in chat or a command line.** Wi-Fi passwords and Tailscale keys are
+- **Secrets never go in chat or a command line.** Wi-Fi passwords, Tailscale keys and NetBird setup keys are
   files with mode 600. Use your harness's secret tool with file delivery if it has one (in
   T3 Code: `request_secret`), or ask the user to run `bunx t3os-installer secret wifi` in their own
   terminal. Then put the file's path in `t3os.json`, never the value.
@@ -38,7 +38,9 @@ checkout. `bunx t3os-installer demo --agent --fast` prints the events of a whole
    `~/.config/t3os-installer/t3os.json` (or `--out FILE`) and prints a `result` with
    `data.plan` (lines to show), `data.copied` (what leaves this computer), `data.problems`,
    `data.drives`, `data.wifiNetworks` and `data.machine`. Show the plan. Edit `t3os.json` for
-   changes, such as `wifi: {"ssid": "...", "passwordFile": "/path"}`.
+   changes, such as `wifi: {"ssid": "...", "passwordFile": "/path"}`, `tailscale: {"authKeyFile": "/path"}`
+   or `netbird: {"setupKeyFile": "/path", "managementUrl": "https://..."}` (fork only; leave out
+   `managementUrl` for NetBird's own service).
 2. `drives --agent`. The USB drives with `id` and `label`. Ask the user which one, by label.
 3. `build --agent [--config FILE]`. Downloads (progress events), then builds the ISO. The
    `result` has `buildId` and `iso`. About 1 minute with the downloads cached, 5 to 15 without.

@@ -45,6 +45,7 @@ export function describePlan(settings: Settings, machine: Machine, drive?: Drive
     `Name: ${settings.hostname ?? `${settings.hostnamePrefix ?? "t3os"}-<last 4 of the MAC>`}, login ${settings.user}, time zone ${settings.timezone}`,
     `Network: ${settings.wifi ? `Wi-Fi "${settings.wifi.ssid}", or a cable` : "a cable (Ethernet)"}`,
     settings.tailscale ? "Tailscale: joins your tailnet with the key on the stick" : "Tailscale: not now",
+    ...(settings.netbird ? [`NetBird: joins ${settings.netbird.managementUrl ?? "NetBird's own service"} with the setup key on the stick`] : []),
     `SSH: ${settings.sshIdentity === T3OS_KEY ? "a login key just for t3os PCs (~/.ssh/t3os)" : settings.sshKeysFile ? `the keys in ${settings.sshKeysFile}` : `the GitHub keys of ${settings.githubUser}`}`,
     `T3 Code: ${settings.t3codeChannel}`,
     machine.claude.proxyIsLocal
@@ -59,6 +60,7 @@ export function describePlan(settings: Settings, machine: Machine, drive?: Drive
     settings.wifi && `Wi-Fi password (${settings.wifi.passwordFile.replace(paths.home, "~")})`,
     "SSH public key",
     settings.tailscale && "Tailscale key",
+    settings.netbird && "NetBird setup key",
     settings.passwordHash && "console password hash",
   ].filter((line): line is string => !!line);
   return { lines, copied };
@@ -151,10 +153,32 @@ async function customSettings(machine: Machine): Promise<Settings> {
         ? { githubUser: machine.gh, sshKeysFile: undefined, sshIdentity: undefined }
         : { sshKeysFile: join(paths.t3osHome, "authorized_keys"), sshIdentity: keyChoice.replace(/\.pub$/, "") };
   const wifi = await chooseNetwork(machine);
-  const tailscaleChoice = bail(
-    await p.select({ message: "Tailscale", options: [{ value: "no", label: "Not now" }, { value: "key", label: "Join with an auth key", hint: "use a key that works once" }] }),
-  );
-  const tailscale = tailscaleChoice === "key" ? { authKeyFile: saveSecret("tailscale", bail(await p.password({ message: "Tailscale auth key (tskey-...)" }))) } : undefined;
+  const networks = bail(
+    await p.multiselect({
+      message: "Private networks (space picks, Enter goes on; none is fine)",
+      required: false,
+      options: [
+        { value: "tailscale", label: "Tailscale", hint: "an auth key; use one that works once" },
+        ...(source.kind === "fork" ? [{ value: "netbird", label: "NetBird", hint: "a setup key; NetBird's service or your own" }] : []),
+      ],
+    }),
+  ) as string[];
+  const tailscale = networks.includes("tailscale")
+    ? { authKeyFile: saveSecret("tailscale", bail(await p.password({ message: "Tailscale auth key (tskey-...)" }))) }
+    : undefined;
+  let netbird: Settings["netbird"];
+  if (networks.includes("netbird")) {
+    const setupKeyFile = saveSecret("netbird", bail(await p.password({ message: "NetBird setup key (from the dashboard: Setup Keys)" })));
+    const managementUrl = bail(
+      await p.text({
+        message: "NetBird management address (Enter for NetBird's own service)",
+        placeholder: "https://api.netbird.io",
+        defaultValue: "",
+        validate: (value) => (value && !/^https?:\/\/\S+$/.test(value) ? "an address such as https://netbird.example.com" : undefined),
+      }),
+    );
+    netbird = { setupKeyFile, ...(managementUrl ? { managementUrl } : {}) };
+  }
   const t3codeChannel = bail(
     await p.select({
       message: "T3 Code channel",
@@ -169,7 +193,7 @@ async function customSettings(machine: Machine): Promise<Settings> {
       options: [{ value: "auto", label: "From the release", hint: "recommended: first boot downloads much less" }, { value: "none", label: "None", hint: "the PC downloads all packages" }],
     }),
   );
-  return { ...base, source, hostname, hostnamePrefix, user, timezone, ...ssh, wifi, tailscale, t3codeChannel, installPing, layer };
+  return { ...base, source, hostname, hostnamePrefix, user, timezone, ...ssh, wifi, tailscale, netbird, t3codeChannel, installPing, layer };
 }
 
 async function bootstrappedSettings(machine: Machine): Promise<Settings> {

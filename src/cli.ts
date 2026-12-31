@@ -34,7 +34,7 @@ Steps (people and agents; add --agent for one JSON event per line):
   monitor [--build ID] [--user U] [--name N]   follow first boot until the PC is ready
   finish  [--config FILE] [--no-github]        ssh config, agent screens, GitHub login
   status  HOST                       what a t3os PC says about itself
-  secret  wifi|tailscale|claude      people: type a secret with hidden input; saved with mode 600
+  secret  wifi|tailscale|netbird|claude  people: type a secret with hidden input; saved with mode 600
           in ~/.config/t3os/secrets/, never in a chat or a command line
 
 Options:
@@ -215,7 +215,7 @@ async function main(argv: string[]): Promise<number> {
       }
       case "secret": {
         const name = rest[0];
-        if (!name || !/^(wifi|tailscale|claude)$/.test(name)) throw new InstallerError("USAGE", "secret wifi, secret tailscale or secret claude");
+        if (!name || !/^(wifi|tailscale|netbird|claude)$/.test(name)) throw new InstallerError("USAGE", "secret wifi, tailscale, netbird or claude");
         if (agent || !process.stdin.isTTY)
           throw new InstallerError("NEEDS-USER", "a secret is typed by the user, in their own terminal", `ask the user to run: t3os-installer secret ${name}`);
         const value = await p.password({ message: `${name} (hidden; saved in ${join(paths.secrets, name).replace(paths.home, "~")})` });

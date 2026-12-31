@@ -7,7 +7,7 @@ import { type Settings, buildEnv, shellQuote, validate } from "../src/settings";
 import { sshConfigWith } from "../src/steps";
 
 const settings: Settings = {
-  source: { kind: "fork", repo: "alexevladgabriel/t3os", ref: "feat/choose-disk" },
+  source: { kind: "fork", repo: "alexevladgabriel/t3os", ref: "feat/netbird" },
   hostname: "t3os-1",
   user: "scai",
   fullName: "Alexandru Vlad (Scai)",
@@ -54,6 +54,13 @@ describe("build.env", () => {
     expect(env).not.toContain("T3OS_LAYER"); // auto: the release's own layer
     expect(buildEnv({ ...settings, layer: "none" })).toContain("T3OS_LAYER=none\n");
   });
+  test("NetBird goes to the build next to Tailscale", () => {
+    const read = readLikeBuildSh(
+      buildEnv({ ...settings, tailscale: { authKeyFile: "/tmp/ts" }, netbird: { setupKeyFile: "/tmp/nb", managementUrl: "https://netbird.example.com" } }),
+    );
+    expect(read).toMatchObject({ TS_AUTHKEY_FILE: "/tmp/ts", NB_SETUP_KEY_FILE: "/tmp/nb", NB_MANAGEMENT_URL: "https://netbird.example.com" });
+    expect(buildEnv({ ...settings, netbird: { setupKeyFile: "/tmp/nb" } })).not.toContain("NB_MANAGEMENT_URL");
+  });
   test("quotes like shlex.quote", () => {
     expect(shellQuote("plain-value_1.2/x")).toBe("plain-value_1.2/x");
     expect(shellQuote("it's")).toBe(`'it'"'"'s'`);
@@ -69,6 +76,10 @@ describe("validate", () => {
     expect(validate({ ...settings, hostname: "My PC" }, exists)[0]).toContain("lowercase");
     expect(validate({ ...settings, sshKeysFile: undefined }, exists)[0]).toContain("nobody can log in");
     expect(validate(settings, () => false).join()).toContain("there is no file /tmp/wifi");
+    const nb = { setupKeyFile: "/tmp/nb" };
+    expect(validate({ ...settings, netbird: nb }, exists)).toEqual([]);
+    expect(validate({ ...settings, netbird: nb, source: { kind: "upstream", repo: "pingdotgg/t3os", ref: "latest" } }, exists)[0]).toContain("use the fork");
+    expect(validate({ ...settings, netbird: { ...nb, managementUrl: "netbird.example.com" } }, exists)[0]).toContain("https://");
   });
 });
 

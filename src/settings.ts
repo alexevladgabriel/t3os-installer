@@ -32,6 +32,8 @@ export interface Settings {
   sshIdentity?: string;
   wifi?: { ssid: string; passwordFile: string };
   tailscale?: { authKeyFile: string; tags?: string };
+  /** NetBird, next to or instead of Tailscale. Only the fork can join it. */
+  netbird?: { setupKeyFile: string; managementUrl?: string };
   t3codeChannel: "stable" | "nightly" | "preview";
   installPing: boolean;
   /** crypt(3) SHA-512 hash for the PC's own keyboard. Locked without it. */
@@ -41,7 +43,8 @@ export interface Settings {
 }
 
 export const UPSTREAM: Source = { kind: "upstream", repo: "pingdotgg/t3os", ref: "latest" };
-export const FORK: Source = { kind: "fork", repo: "alexevladgabriel/t3os", ref: "feat/choose-disk" };
+/** feat/netbird has the disk menu (feat/choose-disk) and NetBird. */
+export const FORK: Source = { kind: "fork", repo: "alexevladgabriel/t3os", ref: "feat/netbird" };
 
 const home = homedir();
 export const paths = {
@@ -90,6 +93,8 @@ export function buildEnv(settings: Settings): string {
     ["WIFI_PASS_FILE", settings.wifi && resolve(expandHome(settings.wifi.passwordFile))],
     ["TS_AUTHKEY_FILE", settings.tailscale && resolve(expandHome(settings.tailscale.authKeyFile))],
     ["TS_TAGS", settings.tailscale?.tags],
+    ["NB_SETUP_KEY_FILE", settings.netbird && resolve(expandHome(settings.netbird.setupKeyFile))],
+    ["NB_MANAGEMENT_URL", settings.netbird?.managementUrl],
     ["T3OS_INSTALL_PING", settings.installPing ? undefined : "0"],
     ["T3OS_LAYER", settings.layer === "auto" ? undefined : settings.layer === "none" ? "none" : resolve(expandHome(settings.layer))],
   ];
@@ -119,9 +124,13 @@ export function validate(settings: Settings, exists: (path: string) => boolean =
     ["sshIdentity", settings.sshIdentity],
     ["wifi.passwordFile", settings.wifi?.passwordFile],
     ["tailscale.authKeyFile", settings.tailscale?.authKeyFile],
+    ["netbird.setupKeyFile", settings.netbird?.setupKeyFile],
     ["layer", ["auto", "none"].includes(settings.layer) ? undefined : settings.layer],
   ];
   for (const [name, path] of files) if (path && !exists(expandHome(path))) problems.push(`${name}: there is no file ${path}`);
+  if (settings.netbird && settings.source?.kind === "upstream") problems.push("netbird: upstream t3os cannot join NetBird; use the fork");
+  if (settings.netbird?.managementUrl && !/^https?:\/\/\S+$/.test(settings.netbird.managementUrl))
+    problems.push("netbird.managementUrl: an address such as https://netbird.example.com");
   if (!["stable", "nightly", "preview"].includes(settings.t3codeChannel)) problems.push("t3codeChannel: stable, nightly or preview");
   return problems;
 }
