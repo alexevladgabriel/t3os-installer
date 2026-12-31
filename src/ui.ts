@@ -68,7 +68,7 @@ export class TuiReporter implements Reporter {
     const lines = [
       `${pc.gray("│")}  ${pc.bold(`${done} of ${rows.length} PCs done`)}${missing ? pc.yellow(`, ${missing} with something missing`) : ""}`,
       ...rows.map((row) => {
-        const text = `${row.pc.padEnd(16)} ${row.address.padEnd(16)} ${String(row.minutes).padStart(3)} min  ${row.step}`;
+        const text = `${row.pc.padEnd(18)} ${row.address.padEnd(16)} ${String(row.minutes).padStart(3)} min  ${row.step}`;
         return `${pc.gray("│")}  ${icon[row.state]} ${text.slice(0, width - 6)}`;
       }),
     ];

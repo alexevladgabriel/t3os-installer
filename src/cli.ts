@@ -8,7 +8,7 @@ import * as p from "@clack/prompts";
 import pc from "picocolors";
 import { detect, proposeSettings, usbDrives } from "./detect";
 import { InstallerError, JsonReporter, type Reporter } from "./events";
-import { playDemo } from "./demo";
+import { playDemo, playFleetDemo } from "./demo";
 import { serve } from "./pxe";
 import { describePlan, interactiveSetup, physicalSteps, willExist } from "./flows";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -24,6 +24,7 @@ People:
   t3os-installer                     guided setup: Bootstrapped or Custom
   t3os-installer --dry-run           the same prompts; then a pretend install, nothing real
   t3os-installer demo [--fast]       watch a whole install with made-up steps
+                [--count N] [--serve]  several PCs, or a network install, with made-up steps
 
 Steps (people and agents; add --agent for one JSON event per line):
   plan    [--source fork|upstream] [--repo owner/name] [--ref REF] [--name NAME] [--out FILE]
@@ -124,6 +125,7 @@ async function main(argv: string[]): Promise<number> {
         port: { type: "string" },
         interface: { type: "string" },
         open: { type: "boolean" },
+        serve: { type: "boolean" },
         "no-monitor": { type: "boolean" },
         "open-terminal": { type: "boolean" },
         build: { type: "string" },
@@ -280,7 +282,8 @@ async function main(argv: string[]): Promise<number> {
       case "demo": {
         if (!agent) p.intro(pc.bgMagenta(pc.white(" t3os installer · demo ")));
         if (!agent) p.log.warn("A demo: made-up steps, nothing real happens.");
-        await playDemo(reporter, { fast: values.fast });
+        if (values.count || values.serve) await playFleetDemo(reporter, { count: Number(values.count ?? 3), serve: !!values.serve, fast: values.fast });
+        else await playDemo(reporter, { fast: values.fast });
         if (!agent) p.outro("That was a demo. Run t3os-installer to set up a PC.");
         reporter.emit({ type: "result", command, ok: true, data: { demo: true } });
         break;

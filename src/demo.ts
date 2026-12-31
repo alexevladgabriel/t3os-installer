@@ -76,3 +76,44 @@ export async function playDemo(reporter: Reporter, options: { fast?: boolean } =
     reporter.emit(beat.event);
   }
 }
+
+/** Several PCs from one stick, or from the network with serve: the table that follows them. */
+export async function playFleetDemo(reporter: Reporter, options: { count?: number; serve?: boolean; fast?: boolean } = {}): Promise<void> {
+  const count = Math.max(2, Math.min(options.count ?? 3, 12));
+  const wait = (ms: number) => (options.fast ? Promise.resolve() : Bun.sleep(ms));
+  const pcs = Array.from({ length: count }, (_, i) => ({
+    mac: `52:54:00:00:00:${String(i + 1).padStart(2, "0")}`,
+    ip: `192.168.1.${51 + i}`,
+    name: `t3os-${["a1f0", "b7c2", "c3d9", "d4e1", "e5a7", "f6b3", "a7c8", "b8d4", "c9e5", "d0f6", "e1a2", "f2b9"][i]}`,
+  }));
+  if (options.serve) {
+    reporter.emit({ type: "step", step: "serve", state: "start", message: "preparing the network boot files on en0 (192.168.1.10)" });
+    await wait(900);
+    reporter.emit({ type: "info", step: "serve", message: "boot files: Ubuntu's signed shimx64.efi.dualsigned and netboot grub, and the kernel of the ISO" });
+    reporter.emit({ type: "step", step: "serve", state: "done", message: `serving the installer on en0 (192.168.1.10), for ${count} PCs` });
+    reporter.emit({ type: "need", need: "physical", message: `On each of the ${count} PCs:\n1. Connect it to this network with a cable.\n2. Turn it on and open its boot menu (often F12, F11, F8 or Esc). Pick the network: "PXE", "IPv4" or "Network".\n3. It shows "Install t3os over the network", downloads the installer, and installs: the disk menu, then Ubuntu.` });
+    for (const [i, pc] of pcs.entries()) {
+      await wait(500);
+      reporter.emit({ type: "pc", pc: pc.mac, address: pc.ip, state: "booted", step: "got grubx64.efi", minutes: i });
+    }
+    for (let percent = 0; percent <= 100; percent += 20) {
+      await wait(500);
+      for (const pc of pcs) reporter.emit({ type: "pc", pc: pc.mac, address: pc.ip, state: percent < 100 ? "downloading" : "installing", step: percent < 100 ? `downloading the installer: ${percent}% of 4.1 GB` : "the whole installer was sent; Ubuntu installs now", minutes: 2 });
+    }
+    reporter.emit({ type: "info", step: "serve", message: `${count} PCs have the installer` });
+  }
+  reporter.emit({ type: "step", step: "boot", state: "start", message: `waiting for ${count} PCs` });
+  const steps = ["installing packages (do not turn the PC off)", "installing Claude Code, Codex and T3 Code", "installing dev tools (slow)", "setting up the agent screens"];
+  for (const pc of pcs) reporter.emit({ type: "pc", pc: "t3os", address: pc.ip, state: "installing", step: "first boot pending", minutes: 0 });
+  for (const [round, step] of steps.entries()) {
+    await wait(900);
+    for (const [i, pc] of pcs.entries()) reporter.emit({ type: "pc", pc: pc.name, address: pc.ip, state: "installing", step: steps[Math.min(steps.length - 1, round + (i % 2))]!, minutes: 4 + round * 3 + i });
+  }
+  for (const [i, pc] of pcs.entries()) {
+    await wait(600);
+    const missing = i === 1;
+    reporter.emit({ type: "pc", pc: pc.name, address: pc.ip, state: missing ? "incomplete" : "ready", step: `ready: ssh scai@${pc.name}${missing ? " (NetBird not joined: setup key is invalid)" : ""}`, minutes: 16 + i });
+  }
+  reporter.emit({ type: "warn", step: "boot", message: `${pcs[1]!.name}: ready, but NetBird not joined: setup key is invalid` });
+  reporter.emit({ type: "step", step: "boot", state: "done", message: `${count} PCs are ready (1 with something missing)` });
+}
