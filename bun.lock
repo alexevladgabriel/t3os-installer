@@ -4,12 +4,10 @@
   "workspaces": {
     "": {
       "name": "t3os-installer",
-      "dependencies": {
-        "@clack/prompts": "^1.9.1",
-        "picocolors": "^1.1.1",
-      },
       "devDependencies": {
+        "@clack/prompts": "^1.9.1",
         "@types/bun": "latest",
+        "picocolors": "^1.1.1",
         "typescript": "^5",
       },
     },

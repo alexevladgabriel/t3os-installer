@@ -115,6 +115,15 @@ describe("agent mode", () => {
     expect(none.code).toBe(2);
     expect(none.events[0]).toMatchObject({ type: "error", code: "USAGE" });
   });
+  test("the demo has every kind of event, and ends with a result", () => {
+    const demo = run("demo", "--agent", "--fast");
+    expect(demo.code).toBe(0);
+    const types = new Set(demo.events.map((e) => e.type));
+    for (const type of ["step", "progress", "info", "need", "result"]) expect(types).toContain(type);
+    const steps = demo.events.filter((e) => e.type === "step" && e.state === "done").map((e) => e.step);
+    expect(steps).toEqual(["source", "download", "build", "flash", "boot", "finish"]);
+    expect(demo.events.at(-1)).toMatchObject({ type: "result", command: "demo", ok: true });
+  });
   test("JsonReporter writes one line per event", () => {
     const lines: string[] = [];
     const reporter = new JsonReporter((line) => lines.push(line));

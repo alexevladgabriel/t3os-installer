@@ -13,13 +13,16 @@ does not replace them. Everything that erases a disk stays in t3os's own, tested
 ## Start
 
 Needs [Bun](https://bun.sh) 1.2 or newer, on macOS or Linux, and `xorriso` (on macOS:
-`brew install xorriso`; the installer offers to do it).
+`brew install xorriso`; the installer offers to do it). Nothing else to install or build:
 
 ```sh
-git clone https://github.com/alexevladgabriel/t3os-installer
-cd t3os-installer && bun install
-bun src/cli.ts
+bunx t3os-installer             # the guided setup
+bunx t3os-installer demo        # watch a whole install with made-up steps
+bunx t3os-installer --dry-run   # the real prompts, then a pretend install: nothing is built or erased
 ```
+
+The npm package is one bundled file (about 45 kB) with no dependencies. Or run it from a
+checkout: `git clone https://github.com/alexevladgabriel/t3os-installer && cd t3os-installer && bun install && bun src/cli.ts`.
 
 ## For people
 
@@ -70,12 +73,14 @@ Read [AGENTS.md](AGENTS.md). In short: the same steps as commands with `--agent`
 one JSON event per line on stdout, and the user says yes to the plan and to the USB drive.
 
 ```sh
-bun src/cli.ts plan --agent --name t3os-1   # writes ~/.config/t3os-installer/t3os.json
-bun src/cli.ts build --agent
-bun src/cli.ts flash --agent --drive disk11 --expect "USB Flash Disk 16.0 GB" --open-terminal
-bun src/cli.ts monitor --agent
-bun src/cli.ts finish --agent
+bunx t3os-installer plan --agent --name t3os-1   # writes ~/.config/t3os-installer/t3os.json
+bunx t3os-installer build --agent
+bunx t3os-installer flash --agent --drive disk11 --expect "USB Flash Disk 16.0 GB" --open-terminal
+bunx t3os-installer monitor --agent
+bunx t3os-installer finish --agent
 ```
+
+`bunx t3os-installer demo --agent --fast` prints the events of a whole install, to see their shape.
 
 ## Files
 
@@ -93,7 +98,10 @@ bun src/cli.ts finish --agent
 ```sh
 bun test
 bunx tsc --noEmit
+bun run build        # dist/cli.js, what the npm package runs
 ```
+
+`bun publish` runs the typecheck, the tests and the build first (`prepublishOnly`).
 
 ## License
 

@@ -8,6 +8,7 @@ import * as p from "@clack/prompts";
 import pc from "picocolors";
 import { detect, proposeSettings, usbDrives } from "./detect";
 import { InstallerError, JsonReporter, type Reporter } from "./events";
+import { playDemo } from "./demo";
 import { describePlan, interactiveSetup, physicalSteps, willExist } from "./flows";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -20,6 +21,8 @@ const HELP = `t3os-installer ${pkg.version}: make a t3os USB stick and follow th
 
 People:
   t3os-installer                     guided setup: Bootstrapped or Custom
+  t3os-installer --dry-run           the same prompts; then a pretend install, nothing real
+  t3os-installer demo [--fast]       watch a whole install with made-up steps
 
 Steps (people and agents; add --agent for one JSON event per line):
   plan    [--source fork|upstream] [--repo owner/name] [--ref REF] [--name NAME] [--out FILE]
@@ -37,6 +40,7 @@ Steps (people and agents; add --agent for one JSON event per line):
 Options:
   --agent      no prompts; JSON events on stdout (see AGENTS.md)
   --verbose    show every line of the t3os scripts
+  --dry-run    prompts only: nothing is saved, built, written or erased
   --help, --version
 `;
 
@@ -112,6 +116,8 @@ async function main(argv: string[]): Promise<number> {
         build: { type: "string" },
         user: { type: "string" },
         "no-github": { type: "boolean" },
+        "dry-run": { type: "boolean" },
+        fast: { type: "boolean" },
       },
     });
   } catch (error) {
@@ -131,7 +137,7 @@ async function main(argv: string[]): Promise<number> {
       return 2;
     }
     if (!process.stdin.isTTY) return process.stdout.write(HELP), 2;
-    await interactiveSetup({ verbose: values.verbose });
+    await interactiveSetup({ verbose: values.verbose, dryRun: values["dry-run"] });
     return Number(process.exitCode ?? 0);
   }
 
@@ -197,6 +203,14 @@ async function main(argv: string[]): Promise<number> {
         const text = await status(host, reporter);
         if (!agent) p.note(text, host);
         reporter.emit({ type: "result", command, ok: true, data: { host, info: text } });
+        break;
+      }
+      case "demo": {
+        if (!agent) p.intro(pc.bgMagenta(pc.white(" t3os installer · demo ")));
+        if (!agent) p.log.warn("A demo: made-up steps, nothing real happens.");
+        await playDemo(reporter, { fast: values.fast });
+        if (!agent) p.outro("That was a demo. Run t3os-installer to set up a PC.");
+        reporter.emit({ type: "result", command, ok: true, data: { demo: true } });
         break;
       }
       case "secret": {

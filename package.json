@@ -2,33 +2,52 @@
   "name": "t3os-installer",
   "version": "0.1.0",
   "description": "Make a t3os USB stick and follow the PC until it is ready. Guided for people, JSON events for agents.",
+  "keywords": [
+    "t3os",
+    "t3code",
+    "installer",
+    "ubuntu",
+    "usb",
+    "agents",
+    "cli",
+    "bun"
+  ],
+  "homepage": "https://github.com/alexevladgabriel/t3os-installer#readme",
+  "bugs": {
+    "url": "https://github.com/alexevladgabriel/t3os-installer/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/alexevladgabriel/t3os-installer.git"
+  },
   "license": "MIT",
   "type": "module",
   "bin": {
-    "t3os-installer": "src/cli.ts"
+    "t3os-installer": "dist/cli.js"
   },
   "files": [
-    "src",
+    "dist",
     "AGENTS.md",
-    "README.md"
+    "README.md",
+    "LICENSE"
+  ],
+  "os": [
+    "darwin",
+    "linux"
   ],
   "engines": {
     "bun": ">=1.2"
   },
   "scripts": {
     "start": "bun src/cli.ts",
+    "build": "bun build src/cli.ts --target=bun --outfile dist/cli.js",
     "test": "bun test",
-    "typecheck": "tsc --noEmit"
-  },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/alexevladgabriel/t3os-installer.git"
-  },
-  "dependencies": {
-    "@clack/prompts": "^1.9.1",
-    "picocolors": "^1.1.1"
+    "typecheck": "tsc --noEmit",
+    "prepublishOnly": "bun run typecheck && bun test && bun run build"
   },
   "devDependencies": {
+    "@clack/prompts": "^1.9.1",
+    "picocolors": "^1.1.1",
     "@types/bun": "latest",
     "typescript": "^5"
   }

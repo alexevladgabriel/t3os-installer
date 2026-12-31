@@ -7,6 +7,7 @@ import { join } from "node:path";
 import * as p from "@clack/prompts";
 import pc from "picocolors";
 import { type Drive, type Machine, T3OS_KEY, detect, proposeSettings, usbDrives } from "./detect";
+import { DEMO_DRIVE, playDemo } from "./demo";
 import { InstallerError } from "./events";
 import { interactive } from "./proc";
 import { type Settings, FORK, UPSTREAM, paths, saveSettings, validate } from "./settings";
@@ -95,9 +96,10 @@ async function chooseNetwork(machine: Machine): Promise<Settings["wifi"]> {
   return { ssid: choice, passwordFile: saveSecret("wifi", password) };
 }
 
-async function chooseDrive(): Promise<Drive> {
+async function chooseDrive(dryRun = false): Promise<Drive> {
   for (;;) {
     const drives = await usbDrives();
+    if (dryRun && !drives.length) drives.push(DEMO_DRIVE); // nothing gets written in a dry run
     if (!drives.length) {
       bail(await p.text({ message: "Plug in a USB drive of 8 GB or more, then press Enter", defaultValue: "" }));
       continue;
@@ -206,13 +208,20 @@ export function physicalSteps(settings: Settings): string {
   ].join("\n");
 }
 
-async function runInstall(settings: Settings, machine: Machine, reporter: TuiReporter): Promise<void> {
+async function runInstall(settings: Settings, machine: Machine, reporter: TuiReporter, dryRun = false): Promise<void> {
   const problems = validate(settings, willExist);
   if (problems.length) throw new InstallerError("BAD-SETTINGS", problems.join("; "));
-  const drive = await chooseDrive();
+  const drive = await chooseDrive(dryRun);
   const plan = describePlan(settings, machine, drive);
   p.note(`${plan.lines.map((line) => `• ${line}`).join("\n")}\n\n${pc.bold("Copied to the USB drive and the PC:")}\n${plan.copied.map((line) => `  ${line}`).join("\n")}`, "The plan");
   const go = bail(await p.confirm({ message: `Go? This erases ${drive.label} and builds the installer`, initialValue: false }));
+  if (dryRun) {
+    if (!go) return p.cancel("Dry run: nothing was saved, built or erased.");
+    p.log.warn("Dry run: from here on nothing is real. No download, no build, no drive, no PC.");
+    await playDemo(reporter);
+    p.outro(`Dry run done. Run it without --dry-run to set up ${settings.hostname ?? "the PC"} for real.`);
+    return;
+  }
   saveSettings(settings);
   if (!go) {
     p.cancel("Nothing was erased. Your settings are saved; run it again any time.");
@@ -241,8 +250,8 @@ async function runInstall(settings: Settings, machine: Machine, reporter: TuiRep
   );
 }
 
-export async function interactiveSetup(options: { verbose?: boolean } = {}): Promise<void> {
-  p.intro(pc.bgMagenta(pc.white(" t3os installer ")));
+export async function interactiveSetup(options: { verbose?: boolean; dryRun?: boolean } = {}): Promise<void> {
+  p.intro(pc.bgMagenta(pc.white(options.dryRun ? " t3os installer · dry run " : " t3os installer ")));
   const reporter = new TuiReporter(options.verbose);
   const reading = p.spinner();
   reading.start("Reading this computer");
@@ -271,9 +280,9 @@ export async function interactiveSetup(options: { verbose?: boolean } = {}): Pro
       p.outro("Done.");
       return;
     }
-    await installTools(machine);
+    if (!options.dryRun) await installTools(machine);
     const settings = mode === "custom" ? await customSettings(machine) : await bootstrappedSettings(machine);
-    await runInstall(settings, machine, reporter);
+    await runInstall(settings, machine, reporter, options.dryRun);
   } catch (error) {
     if (error instanceof InstallerError) reporter.emit({ type: "error", code: error.code, message: error.message, hint: error.hint });
     else reporter.emit({ type: "error", code: "UNEXPECTED", message: (error as Error).stack ?? String(error) });
