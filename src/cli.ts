@@ -8,6 +8,7 @@ import * as p from "@clack/prompts";
 import pc from "picocolors";
 import { detect, proposeSettings, usbDrives } from "./detect";
 import { InstallerError, JsonReporter, type Reporter } from "./events";
+import { readPc, settingsFrom } from "./copy";
 import { playDemo, playFleetDemo } from "./demo";
 import { serve } from "./pxe";
 import { describePlan, interactiveSetup, physicalSteps, willExist } from "./flows";
@@ -27,7 +28,8 @@ People:
                 [--count N] [--serve]  several PCs, or a network install, with made-up steps
 
 Steps (people and agents; add --agent for one JSON event per line):
-  plan    [--source upstream|fork] [--repo owner/name] [--ref REF] [--name NAME] [--out FILE]
+  plan    [--from HOST]              copy the settings of a t3os PC you already have
+          [--source upstream|fork] [--repo owner/name] [--ref REF] [--name NAME] [--out FILE]
           read this computer and write the settings (default ${paths.settings.replace(paths.home, "~")})
   drives  list the USB drives that can take the installer
   build   [--config FILE]            download Ubuntu and the package layer, build the ISO
@@ -63,7 +65,17 @@ async function plan(values: Record<string, unknown>, reporter: Reporter): Promis
   reporter.emit({ type: "step", step: "detect", state: "start", message: "reading this computer" });
   const machine = await detect();
   reporter.emit({ type: "step", step: "detect", state: "done", message: `${machine.os} ${machine.arch}, ${machine.user}` });
-  const settings = proposeSettings(machine, sourceFrom(values));
+  let settings = proposeSettings(machine, sourceFrom(values));
+  let fromPc: { copied: string[]; missing: string[] } | undefined;
+  if (values.from) {
+    const host = values.from as string;
+    reporter.emit({ type: "step", step: "detect", state: "start", message: `reading ${host}` });
+    const pc = await readPc(host);
+    const from = await settingsFrom(pc, machine.sshHosts, undefined, values.source ? sourceFrom(values) : undefined);
+    settings = from.settings;
+    fromPc = { copied: from.copied, missing: from.missing };
+    reporter.emit({ type: "step", step: "detect", state: "done", message: `${host} is ${pc.hostname}, t3os ${pc.version ?? "(unknown version)"}` });
+  }
   if (values.name) settings.hostname = values.name as string;
   const problems = validate(settings, willExist);
   const file = saveSettings(settings, (values.out as string | undefined) ?? paths.settings);
@@ -79,6 +91,7 @@ async function plan(values: Record<string, unknown>, reporter: Reporter): Promis
     data: {
       settingsFile: file,
       settings,
+      ...(fromPc ? { copiedFrom: values.from, copiedSettings: fromPc.copied, stillNeeded: fromPc.missing } : {}),
       plan: lines,
       copied,
       problems,
@@ -127,6 +140,7 @@ async function main(argv: string[]): Promise<number> {
         open: { type: "boolean" },
         serve: { type: "boolean" },
         "no-monitor": { type: "boolean" },
+        from: { type: "string" },
         "open-terminal": { type: "boolean" },
         build: { type: "string" },
         user: { type: "string" },

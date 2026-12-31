@@ -7,9 +7,10 @@ import { join } from "node:path";
 import * as p from "@clack/prompts";
 import pc from "picocolors";
 import { type Drive, type Machine, T3OS_KEY, detect, proposeSettings, usbDrives } from "./detect";
+import { knownPcs, readPc, settingsFrom } from "./copy";
 import { DEMO_DRIVE, playDemo } from "./demo";
 import { InstallerError } from "./events";
-import { interactive } from "./proc";
+import { capture, interactive } from "./proc";
 import { type Settings, FORK, UPSTREAM, paths, saveSettings, validate } from "./settings";
 import { build, finish, finishAll, flash, monitor, monitorFleet, status } from "./steps";
 import { TuiReporter, bytes } from "./ui";
@@ -211,6 +212,60 @@ async function customSettings(machine: Machine): Promise<Settings> {
   return { ...base, source, hostname, hostnamePrefix, pcs, user, timezone, ...ssh, wifi, tailscale, netbird, t3codeChannel, installPing, layer };
 }
 
+/** The key that ssh uses for this host (its ~/.ssh/config entry), if that file exists. */
+async function identityFor(host: string): Promise<string | undefined> {
+  const out = await capture(["ssh", "-G", host]);
+  for (const line of out.out.split("\n")) {
+    const file = /^identityfile (.+)$/.exec(line)?.[1]?.replace(/^~(?=\/)/, paths.home);
+    if (file && existsSync(file)) return file;
+  }
+  return undefined;
+}
+
+/** A new PC with the settings of one that already runs t3os. */
+async function copiedSettings(machine: Machine): Promise<Settings> {
+  const known = knownPcs();
+  let host = known.length
+    ? bail(
+        await p.select({
+          message: "Which t3os PC should the new one be like?",
+          options: [...known.map((name) => ({ value: name, label: name })), { value: "", label: "Another one: type its name or address" }],
+        }),
+      )
+    : "";
+  if (!host)
+    host = bail(await p.text({ message: "Name or address of the t3os PC (as for ssh)", placeholder: "t3os-1", validate: (value) => (value ? undefined : "a name or address") }));
+  const reading = p.spinner();
+  reading.start(`Reading ${host}`);
+  let pc;
+  try {
+    pc = await readPc(host);
+  } catch (error) {
+    reading.error(`${host} could not be read`);
+    throw error;
+  }
+  reading.stop(`${host} is ${pc.hostname}, t3os ${pc.version ?? "(unknown version)"}`);
+  const { settings, copied, missing } = await settingsFrom(pc, machine.sshHosts, await identityFor(host));
+  p.note([...copied.map((line) => `• ${line}`), ...(missing.length ? ["", ...missing.map((line) => `• ${line}`)] : [])].join("\n"), `Copied from ${host}`);
+  if (settings.hostname)
+    settings.hostname = bail(
+      await p.text({
+        message: "Name of the new PC",
+        defaultValue: settings.hostname,
+        placeholder: settings.hostname,
+        validate: (value) => (value && !/^[a-z0-9-]+$/.test(value) ? "lowercase letters, digits and dashes" : undefined),
+      }),
+    );
+  if (pc.tailscale && bail(await p.confirm({ message: "That PC is on Tailscale. Give the new one a key too?", initialValue: true })))
+    settings.tailscale = { authKeyFile: saveSecret("tailscale", bail(await p.password({ message: "Tailscale auth key (tskey-...)" }))) };
+  if (pc.netbird && settings.source.kind === "fork" && bail(await p.confirm({ message: "That PC is on NetBird. Give the new one a setup key too?", initialValue: true })))
+    settings.netbird = {
+      setupKeyFile: saveSecret("netbird", bail(await p.password({ message: "NetBird setup key (from the dashboard: Setup Keys)" }))),
+      ...(pc.netbird.url ? { managementUrl: pc.netbird.url } : {}),
+    };
+  return settings;
+}
+
 async function bootstrappedSettings(machine: Machine): Promise<Settings> {
   const settings = proposeSettings(machine, await chooseSource());
   settings.hostname = bail(
@@ -336,7 +391,8 @@ export async function interactiveSetup(options: { verbose?: boolean; dryRun?: bo
     await p.select({
       message: "What do you want to do?",
       options: [
-        { value: "bootstrap", label: "Bootstrapped setup", hint: "recommended: reads this computer, asks for a name and a yes" },
+        { value: "copy", label: "Copy from another t3os PC", hint: "the same settings as a PC you already have; asks for a name and a drive" },
+        { value: "bootstrap", label: "Bootstrapped setup", hint: "reads this computer, asks for a name and a yes" },
         { value: "custom", label: "Custom installation", hint: "choose every setting" },
         { value: "monitor", label: "Follow a PC that is installing" },
         { value: "status", label: "Check a t3os PC" },
@@ -356,7 +412,7 @@ export async function interactiveSetup(options: { verbose?: boolean; dryRun?: bo
       return;
     }
     if (!options.dryRun) await installTools(machine);
-    const settings = mode === "custom" ? await customSettings(machine) : await bootstrappedSettings(machine);
+    const settings = mode === "copy" ? await copiedSettings(machine) : mode === "custom" ? await customSettings(machine) : await bootstrappedSettings(machine);
     await runInstall(settings, machine, reporter, options.dryRun);
   } catch (error) {
     if (error instanceof InstallerError) reporter.emit({ type: "error", code: error.code, message: error.message, hint: error.hint });

@@ -42,6 +42,10 @@ checkout. `bunx t3os-installer demo --agent --fast` prints the events of a whole
    changes, such as `wifi: {"ssid": "...", "passwordFile": "/path"}`, `tailscale: {"authKeyFile": "/path"}`
    or `netbird: {"setupKeyFile": "/path", "managementUrl": "https://..."}` (fork only; leave out
    `managementUrl` for NetBird's own service).
+   **One more PC like one the user has:** `plan --agent --from HOST` copies that t3os PC's settings
+   over SSH (login, time zone, SSH keys, Wi-Fi, T3 Code channel, which t3os) and proposes the next
+   name. `data.stillNeeded` says which keys it cannot copy (Tailscale, NetBird): ask the user for
+   new ones as files.
 2. `drives --agent`. The USB drives with `id` and `label`. Ask the user which one, by label.
 3. `build --agent [--config FILE]`. Downloads (progress events), then builds the ISO. The
    `result` has `buildId` and `iso`. About 1 minute with the downloads cached, 5 to 15 without.

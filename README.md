@@ -28,6 +28,11 @@ checkout: `git clone https://github.com/alexevladgabriel/t3os-installer && cd t3
 
 Run it with no command and pick one:
 
+- **Copy from another t3os PC.** The easiest way to get one more: it reads a PC that already
+  runs t3os over SSH (its login, time zone, the SSH keys that can log in, its Wi-Fi, its T3 Code
+  channel, and which t3os it came from), proposes the next name (`t3os-1` gives `t3os-2`), and
+  asks only for a USB drive. Tailscale and NetBird keys cannot be copied: each PC deletes its key
+  after it joined, so it asks for a new one when that PC used one.
 - **Bootstrapped setup.** Reads this computer like the t3os setup playbook does: your login,
   time zone, Wi-Fi, T3 Code channel, Claude and Codex. It asks only which t3os, the PC's name,
   the network, and the USB drive. Then it shows one plan and waits for your "go".
