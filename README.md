@@ -39,8 +39,9 @@ checkout: `git clone https://github.com/alexevladgabriel/t3os-installer && cd t3
 ◆ USB drive for the installer            (it gets erased)
 ```
 
-Then a short plan and one "go". A disk to keep picks the fork, which asks on the PC which disk
-to use; without one, the official release is used. **My PCs** follows an install that runs, or
+Then a short plan and one "go". A disk to keep picks the fork, which installs onto the empty
+disk by itself and leaves Windows alone (it asks on the PC only when no disk is empty); without
+one, the official release is used. **My PCs** follows an install that runs, or
 asks a PC how it is.
 
 `t3os-installer --custom` asks for every setting instead: the t3os source and its branch or
@@ -115,7 +116,7 @@ unencrypted over your network:** it goes only to PCs that network-booted from th
 | Source | What | When |
 |---|---|---|
 | `upstream` (default) | The newest [pingdotgg/t3os](https://github.com/pingdotgg/t3os) release, checked against its checksum and GitHub's attestation | The installer takes the only internal disk. Disconnect the others |
-| `fork` | [alexevladgabriel/t3os](https://github.com/alexevladgabriel/t3os), branch `installer` (disk menu, NetBird, network installs) | The installer lists the disks and asks which one. A disk with data needs the word ERASE; the others stay as they are. For a PC that keeps Windows on another disk. Can also join NetBird |
+| `fork` | [alexevladgabriel/t3os](https://github.com/alexevladgabriel/t3os), branch `installer` (disk menu, NetBird, network installs) | The installer takes the empty disk by itself and keeps Windows on its own; with no empty disk it asks, and a disk with data needs the word ERASE. Can also join NetBird |
 
 A fork checkout has no package layer of its own, so it uses the upstream release's layer of
 the same version (checked by the upstream `build.sh`).

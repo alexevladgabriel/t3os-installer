@@ -47,7 +47,7 @@ export function describePlan(settings: Settings, machine: Machine, drive?: Drive
         ? `USB drive: ${drive.label} is erased, then gets the installer`
         : "USB drive: not chosen yet",
     settings.source.kind === "fork"
-      ? "Disks: the PC asks which disk to use; one with data needs the word ERASE. Windows stays"
+      ? "Disks: t3os goes onto the empty disk by itself, and Windows stays. With no empty disk, the PC asks"
       : "Disks: the PC's only disk is erased. Disconnect every disk that you want to keep",
     count > 1
       ? `Names: ${settings.hostnamePrefix ?? "t3os"}-<last 4 of the MAC>, ${count} PCs, login ${settings.user}`
@@ -72,7 +72,7 @@ async function chooseSource(): Promise<Settings["source"]> {
       message: "Which t3os?",
       options: [
         { value: "upstream", label: `Upstream ${UPSTREAM.repo}`, hint: "the official release; erases the only internal disk" },
-        { value: "fork", label: `Fork ${FORK.repo}`, hint: "asks which disk (Windows can stay on another one), NetBird, network installs" },
+        { value: "fork", label: `Fork ${FORK.repo}`, hint: "uses the empty disk and keeps Windows on its own, NetBird, network installs" },
       ],
     }),
   );
@@ -275,7 +275,7 @@ async function simpleSettings(machine: Machine): Promise<{ settings: Settings; n
     settings.hostnamePrefix = undefined;
   }
 
-  // Only the fork asks which disk to use, so a PC that keeps Windows on another disk needs it.
+  // Only the fork installs next to another disk with data (it takes the empty one), so Windows needs it.
   const keep = bail(
     await p.confirm({ message: count > 1 ? "Do the PCs have a disk to keep, like Windows?" : "Does the PC have a disk to keep, like Windows?", initialValue: settings.source.kind === "fork" }),
   );
@@ -309,7 +309,7 @@ export function physicalSteps(settings: Settings): string {
     "1. Plug the USB drive into the PC. Connect a network cable if you can.",
     "2. Turn the PC on and open its boot menu (often F8, F11, F12 or Esc). Pick the USB drive.",
     settings.source.kind === "fork"
-      ? "3. If a disk has data, the screen lists the disks. Pick the empty one for t3os with the arrows, and press Enter twice. A disk with data needs the word ERASE."
+      ? "3. t3os goes onto the empty disk by itself; Windows stays. Only with no empty disk does the screen list the disks: pick one, and a disk with data needs the word ERASE."
       : "3. If the disk has data, press a key during the 5-second countdown and pick ERASE.",
     "4. After about 5 minutes the screen goes black: then take the USB drive out.",
     "",

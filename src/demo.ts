@@ -34,7 +34,7 @@ const BOOT = [
 const PHYSICAL = [
   "1. Plug the USB drive into the PC. Connect a network cable if you can.",
   "2. Turn the PC on and open its boot menu (often F8, F11, F12 or Esc). Pick the USB drive.",
-  "3. If a disk has data, the screen lists the disks. Pick the empty one for t3os, and press Enter twice.",
+  "3. t3os goes onto the empty disk by itself; Windows stays. With no empty disk, the screen asks which one.",
   "4. After about 5 minutes the screen goes black: then take the USB drive out.",
 ].join("\n");
 
