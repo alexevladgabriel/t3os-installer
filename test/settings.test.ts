@@ -61,6 +61,10 @@ describe("build.env", () => {
     expect(read).toMatchObject({ TS_AUTHKEY_FILE: "/tmp/ts", NB_SETUP_KEY_FILE: "/tmp/nb", NB_MANAGEMENT_URL: "https://netbird.example.com" });
     expect(buildEnv({ ...settings, netbird: { setupKeyFile: "/tmp/nb" } })).not.toContain("NB_MANAGEMENT_URL");
   });
+  test("a VPS: T3OS_PRIVATE_ONLY goes to the build", () => {
+    expect(readLikeBuildSh(buildEnv({ ...settings, privateOnly: true, netbird: { setupKeyFile: "/tmp/nb" } }))).toMatchObject({ T3OS_PRIVATE_ONLY: "1", NB_SETUP_KEY_FILE: "/tmp/nb" });
+    expect(buildEnv(settings)).not.toContain("T3OS_PRIVATE_ONLY");
+  });
   test("quotes like shlex.quote", () => {
     expect(shellQuote("plain-value_1.2/x")).toBe("plain-value_1.2/x");
     expect(shellQuote("it's")).toBe(`'it'"'"'s'`);
@@ -77,6 +81,9 @@ describe("validate", () => {
     expect(validate({ ...settings, sshKeysFile: undefined }, exists)[0]).toContain("nobody can log in");
     expect(validate(settings, () => false).join()).toContain("there is no file /tmp/wifi");
     const nb = { setupKeyFile: "/tmp/nb" };
+    expect(validate({ ...settings, privateOnly: true }, exists)[0]).toContain("needs a Tailscale or NetBird key");
+    expect(validate({ ...settings, privateOnly: true, tailscale: { authKeyFile: "/tmp/ts" } }, exists)).toEqual([]);
+    expect(validate({ ...settings, privateOnly: true, netbird: nb, source: { kind: "upstream", repo: "pingdotgg/t3os", ref: "latest" } }, exists).join()).toContain("a VPS needs the fork");
     expect(validate({ ...settings, netbird: nb }, exists)).toEqual([]);
     expect(validate({ ...settings, netbird: nb, source: { kind: "upstream", repo: "pingdotgg/t3os", ref: "latest" } }, exists)[0]).toContain("use the fork");
     expect(validate({ ...settings, netbird: { ...nb, managementUrl: "netbird.example.com" } }, exists)[0]).toContain("https://");
@@ -120,6 +127,15 @@ describe("agent mode", () => {
   test("flashing needs the label that the user said yes to", () => {
     const flash = run("flash", "--agent", "--drive", "disk99");
     expect(flash.events[0]).toMatchObject({ type: "error", code: "NEEDS-CONFIRMATION" });
+  });
+  test("plan --vps: only over Tailscale or NetBird, its own host key, and it says that a key is missing", () => {
+    const plan = run("plan", "--agent", "--vps", "--name", "vps-test");
+    const result = plan.events.at(-1);
+    expect(result.data.settings).toMatchObject({ privateOnly: true, hostname: "vps-test", source: { kind: "fork" } });
+    expect(result.data.settings.t3osHome).toEndWith("/.config/t3os/vps/vps-test");
+    expect(result.data.settings.wifi).toBeUndefined();
+    expect(result.data.problems.join()).toContain("needs a Tailscale or NetBird key");
+    expect(result.data.plan[0]).toContain("upload to your VPS provider");
   });
   test("no prompts: an agent must name a command", () => {
     const none = run("--agent");

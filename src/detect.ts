@@ -24,6 +24,8 @@ export interface Machine {
   git: { name?: string; email?: string; sign: boolean };
   gh?: string;
   tailscale: { installed: boolean; running: boolean };
+  /** this computer is on NetBird (it has a NetBird address) */
+  netbird: boolean;
   sshPublicKeys: string[];
   wifi: string[];
   drives: Drive[];
@@ -160,7 +162,7 @@ export async function detect(): Promise<Machine> {
   const tailscaleBin =
     (await which("tailscale")) ??
     (existsSync("/Applications/Tailscale.app/Contents/MacOS/Tailscale") ? "/Applications/Tailscale.app/Contents/MacOS/Tailscale" : undefined);
-  const [name, email, sign, gh, tailscale, wifi, drives] = await Promise.all([
+  const [name, email, sign, gh, tailscale, wifi, drives, netbirdStatus] = await Promise.all([
     git("user.name"),
     git("user.email"),
     git("commit.gpgsign"),
@@ -168,7 +170,14 @@ export async function detect(): Promise<Machine> {
     tailscaleBin ? capture([tailscaleBin, "status", "--json"]) : Promise.resolve({ code: 1, out: "", err: "" }),
     wifiNetworks(os),
     usbDrives(os),
+    Bun.which("netbird") ? capture(["netbird", "status", "--json"]) : Promise.resolve({ code: 1, out: "", err: "" }),
   ]);
+  let netbird = false;
+  try {
+    netbird = !!JSON.parse(netbirdStatus.out).netbirdIp;
+  } catch {
+    // not on NetBird
+  }
   let running = false;
   try {
     running = JSON.parse(tailscale.out).BackendState === "Running";
@@ -188,6 +197,7 @@ export async function detect(): Promise<Machine> {
     git: { name, email, sign: sign === "true" },
     gh: gh.code === 0 && gh.out ? gh.out : undefined,
     tailscale: { installed: !!tailscaleBin, running },
+    netbird,
     sshPublicKeys: publicKeys(),
     wifi,
     drives,

@@ -2,7 +2,8 @@
 // yes. Custom asks for every setting, with the same answers as defaults. Both end in the
 // same plan, the same "go", and the same steps with progress bars and a boot checklist.
 
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as p from "@clack/prompts";
 import pc from "picocolors";
@@ -11,7 +12,7 @@ import { knownPcs, readPc, settingsFrom } from "./copy";
 import { DEMO_DRIVE, playDemo, playFleetDemo } from "./demo";
 import { InstallerError } from "./events";
 import { capture, interactive } from "./proc";
-import { type Settings, FORK, UPSTREAM, loadSettings, loadState, paths, saveSettings, validate } from "./settings";
+import { type Settings, FORK, UPSTREAM, applyT3osHome, loadSettings, loadState, paths, saveSettings, validate } from "./settings";
 import { build, finish, finishAll, flash, monitor, monitorFleet, status } from "./steps";
 import { serve } from "./pxe";
 import { TuiReporter, bytes } from "./ui";
@@ -40,6 +41,18 @@ export function willExist(path: string): boolean {
 export function describePlan(settings: Settings, machine: Machine, drive?: Drive, network = false): { lines: string[]; copied: string[] } {
   const count = settings.pcs ?? 1;
   const keys = [settings.tailscale && "Tailscale", settings.netbird && "NetBird"].filter(Boolean).join(" and ");
+  if (settings.privateOnly) {
+    return {
+      lines: [
+        "Installer: an ISO file that you upload to your VPS provider and boot from",
+        `Reachable: only over ${keys || "Tailscale or NetBird"}. SSH from the internet closes once it joined`,
+        count > 1 ? `Names: ${settings.hostnamePrefix ?? "t3os"}-<last 4 of the MAC>, ${count} VPSes, login ${settings.user}` : `Name: ${settings.hostname}, login ${settings.user}`,
+        `Its own SSH host key, in ${(settings.t3osHome ?? paths.t3osHome).replace(paths.home, "~")}`,
+        `Agents: Claude Code, Codex and T3 Code (${settings.t3codeChannel}); sign in after the install`,
+      ],
+      copied: ["SSH public key", ...(keys ? [`${keys} key`] : []), "the VPS's own SSH host key"],
+    };
+  }
   const lines = [
     network
       ? "Installer: over your network from this computer. The PCs need a cable and network boot"
@@ -244,11 +257,43 @@ async function copyFrom(host: string, machine: Machine): Promise<Settings> {
 
 const NAME = (value: string | undefined) => (value && !/^[a-z0-9-]+$/.test(value) ? "lowercase letters, digits and dashes" : undefined);
 
+/** For a VPS: Tailscale or NetBird, with a key. Without one, nobody could reach it. */
+async function choosePrivateNetwork(machine: Machine, settings: Settings): Promise<void> {
+  const mesh = bail(
+    await p.select({
+      message: "How do you reach the VPS? (only that way: SSH from the internet closes once it joined)",
+      initialValue: machine.netbird && !machine.tailscale.running ? "netbird" : "tailscale",
+      options: [
+        { value: "tailscale", label: "Tailscale", hint: machine.tailscale.running ? "this computer is on it" : "this computer must join it too" },
+        { value: "netbird", label: "NetBird", hint: machine.netbird ? "this computer is on it" : "this computer must join it too" },
+      ],
+    }),
+  );
+  if (mesh === "tailscale") {
+    settings.tailscale = { authKeyFile: saveSecret("tailscale", bail(await p.password({ message: "Tailscale auth key (tskey-...), one that works once" }))) };
+    settings.netbird = undefined;
+  } else {
+    const setupKeyFile = saveSecret("netbird", bail(await p.password({ message: "NetBird setup key (from the dashboard: Setup Keys)" })));
+    const url = bail(
+      await p.text({
+        message: "NetBird management address (Enter for NetBird's own service)",
+        placeholder: "https://api.netbird.io",
+        defaultValue: "",
+        validate: (value) => (value && !/^https?:\/\/\S+$/.test(value) ? "an address such as https://netbird.example.com" : undefined),
+      }),
+    );
+    settings.netbird = { setupKeyFile, ...(url ? { managementUrl: url } : {}) };
+    settings.tailscale = undefined;
+  }
+}
+
+export type Delivery = "usb" | "network" | "vps";
+
 /**
  * The simple setup: a few plain questions. Everything else has a good default, and
  * `t3os-installer --custom` asks for all of it.
  */
-async function simpleSettings(machine: Machine): Promise<{ settings: Settings; network: boolean }> {
+async function simpleSettings(machine: Machine): Promise<{ settings: Settings; delivery: Delivery }> {
   const known = knownPcs();
   let settings: Settings | undefined;
   if (known.length) {
@@ -275,24 +320,34 @@ async function simpleSettings(machine: Machine): Promise<{ settings: Settings; n
     settings.hostnamePrefix = undefined;
   }
 
+  const delivery = bail(
+    await p.select({
+      message: count > 1 ? "How do the PCs get the installer?" : "How does the PC get the installer?",
+      options: [
+        { value: "usb", label: "On a USB drive" },
+        { value: "network", label: "Over the network", hint: "no USB drive: a cable, and network boot in the PC's firmware" },
+        { value: "vps", label: "It's a VPS (a rented server)", hint: "you upload the installer; reachable only over Tailscale or NetBird" },
+      ],
+    }),
+  ) as Delivery;
+
+  if (delivery === "vps") {
+    // The ISO goes to the provider: its own host key, so it cannot stand in for your other PCs.
+    settings.privateOnly = true;
+    settings.source = { ...FORK };
+    settings.wifi = undefined;
+    settings.t3osHome = join(paths.home, ".config", "t3os", "vps", settings.hostname ?? settings.hostnamePrefix ?? "1");
+    await choosePrivateNetwork(machine, settings);
+    return { settings, delivery };
+  }
+
   // Only the fork installs next to another disk with data (it takes the empty one), so Windows needs it.
   const keep = bail(
     await p.confirm({ message: count > 1 ? "Do the PCs have a disk to keep, like Windows?" : "Does the PC have a disk to keep, like Windows?", initialValue: settings.source.kind === "fork" }),
   );
   if (keep || settings.netbird) settings.source = { ...FORK };
-
   settings.wifi ??= await chooseNetwork(machine);
-
-  const network = bail(
-    await p.select({
-      message: count > 1 ? "How do the PCs get the installer?" : "How does the PC get the installer?",
-      options: [
-        { value: false, label: "On a USB drive" },
-        { value: true, label: "Over the network", hint: "no USB drive: a cable, and network boot in the PC's firmware" },
-      ],
-    }),
-  );
-  return { settings, network };
+  return { settings, delivery };
 }
 
 async function installTools(machine: Machine): Promise<void> {
@@ -354,17 +409,23 @@ async function runFleet(settings: Settings, machine: Machine, reporter: TuiRepor
   p.outro([pc.green(`${named.length > 1 ? `${named.length} PCs are` : `${named[0]?.name ?? "The PC"} is`} ready.`), ...named.map((pc) => `  ssh ${pc.name}`), "  T3 Code: Settings → Environments, add the PC"].join("\n"));
 }
 
-async function runInstall(settings: Settings, machine: Machine, reporter: TuiReporter, options: { dryRun?: boolean; network?: boolean } = {}): Promise<void> {
-  const { dryRun = false, network = false } = options;
+async function runInstall(settings: Settings, machine: Machine, reporter: TuiReporter, options: { dryRun?: boolean; delivery?: Delivery } = {}): Promise<void> {
+  const { dryRun = false, delivery = "usb" } = options;
+  const network = delivery === "network";
+  const vps = delivery === "vps";
   const problems = validate(settings, willExist);
   if (problems.length) throw new InstallerError("BAD-SETTINGS", problems.join("; "));
   const count = settings.pcs ?? 1;
-  const drives = network ? [] : count > 1 ? await chooseDrives(dryRun) : [await chooseDrive(dryRun)];
+  const drives = network || vps ? [] : count > 1 ? await chooseDrives(dryRun) : [await chooseDrive(dryRun)];
   const plan = describePlan(settings, machine, drives[0], network);
-  p.note(`${plan.lines.map((line) => `• ${line}`).join("\n")}\n\n${pc.bold(network ? "Copied to the installer, which goes over your network:" : "Copied to the USB drive and the PC:")}\n${plan.copied.map((line) => `  ${line}`).join("\n")}`, "The plan");
+  p.note(`${plan.lines.map((line) => `• ${line}`).join("\n")}\n\n${pc.bold(vps ? "Copied to the installer, which you upload to your provider:" : network ? "Copied to the installer, which goes over your network:" : "Copied to the USB drive and the PC:")}\n${plan.copied.map((line) => `  ${line}`).join("\n")}`, "The plan");
   const go = bail(
     await p.confirm({
-      message: network ? "Go? This builds the installer and serves it on your network until the PCs have it" : `Go? This erases ${drives.map((d) => d.label).join(", ")} and builds the installer`,
+      message: vps
+        ? "Go? This builds the installer for the VPS"
+        : network
+          ? "Go? This builds the installer and serves it on your network until the PCs have it"
+          : `Go? This erases ${drives.map((d) => d.label).join(", ")} and builds the installer`,
       initialValue: false,
     }),
   );
@@ -381,6 +442,8 @@ async function runInstall(settings: Settings, machine: Machine, reporter: TuiRep
     p.cancel("Nothing was erased. Your settings are saved; run it again any time.");
     return;
   }
+  applyT3osHome(settings);
+  if (vps) return runVps(settings, machine, reporter);
   if (network || count > 1) return runFleet(settings, machine, reporter, drives, network);
   const drive = drives[0]!;
   await build(settings, reporter);
@@ -403,6 +466,37 @@ async function runInstall(settings: Settings, machine: Machine, reporter: TuiRep
       .filter(Boolean)
       .join("\n"),
   );
+}
+
+/** A VPS: build, then the user uploads and boots the ISO, then follow it over the mesh. */
+async function runVps(settings: Settings, machine: Machine, reporter: TuiReporter): Promise<void> {
+  const mesh = settings.netbird ? "NetBird" : "Tailscale";
+  if (!(settings.netbird ? machine.netbird : machine.tailscale.running))
+    p.log.warn(`This computer is not on ${mesh}. Join the same ${mesh} network as the VPS, or the installer cannot follow it.`);
+  const state = await build(settings, reporter);
+  const count = settings.pcs ?? 1;
+  p.note(
+    [
+      `The installer: ${state.iso}`,
+      "",
+      "1. Upload this file to your provider as a custom ISO. Only providers that boot your own ISO can do this.",
+      "2. Boot the VPS from it. Its network must hand out addresses (DHCP).",
+      `3. It installs onto the VPS's empty disk, joins ${mesh}, and then closes SSH from the internet.`,
+      "4. Delete the ISO at your provider afterwards: it holds the VPS's SSH host key and the key for " + mesh + ".",
+      "",
+      `This window follows the VPS over ${mesh} from here. Leave it open.`,
+    ].join("\n"),
+    "Your turn: upload and boot",
+  );
+  if (count > 1) {
+    await monitorFleet(reporter, count);
+    if (bail(await p.confirm({ message: `Connect all ${count} now: ssh config, agent screens${machine.gh ? ", GitHub" : ""}?` }))) await finishAll(settings, reporter, { github: !!machine.gh, inline: true });
+  } else {
+    const ready = await monitor(reporter);
+    if (!ready.complete) p.log.warn("The VPS is up, but something is missing. `t3os doctor` on it says what.");
+    if (bail(await p.confirm({ message: `Connect ${settings.hostname} now: ssh config, agent screens${machine.gh ? ", GitHub login" : ""}?` }))) await finish(settings, reporter, { github: !!machine.gh, inline: true });
+  }
+  p.outro([pc.green("Ready."), `  ssh ${settings.hostname ?? "<name>"}   (over ${mesh} only)`, "  T3 Code: Settings → Environments, add it over " + mesh].join("\n"));
 }
 
 /** My PCs: follow the ones that are installing, or ask one how it is. */
@@ -432,6 +526,12 @@ async function myPcs(reporter: TuiReporter): Promise<void> {
 
 export async function interactiveSetup(options: { verbose?: boolean; dryRun?: boolean; custom?: boolean } = {}): Promise<void> {
   p.intro(pc.bgMagenta(pc.white(options.dryRun ? " t3os installer · dry run " : " t3os installer ")));
+  // A dry run saves nothing: keys and passwords typed into it go to a folder that is deleted.
+  if (options.dryRun) {
+    const scratch = mkdtempSync(join(tmpdir(), "t3os-dry-run-"));
+    process.env.T3OS_HOME = scratch;
+    process.on("exit", () => rmSync(scratch, { recursive: true, force: true }));
+  }
   const reporter = new TuiReporter(options.verbose);
   const reading = p.spinner();
   reading.start("Reading this computer");
@@ -459,8 +559,8 @@ export async function interactiveSetup(options: { verbose?: boolean; dryRun?: bo
       await runInstall(await customSettings(machine), machine, reporter, { dryRun: options.dryRun });
       return;
     }
-    const { settings, network } = await simpleSettings(machine);
-    await runInstall(settings, machine, reporter, { dryRun: options.dryRun, network });
+    const { settings, delivery } = await simpleSettings(machine);
+    await runInstall(settings, machine, reporter, { dryRun: options.dryRun, delivery });
   } catch (error) {
     if (error instanceof InstallerError) reporter.emit({ type: "error", code: error.code, message: error.message, hint: error.hint });
     else reporter.emit({ type: "error", code: "UNEXPECTED", message: (error as Error).stack ?? String(error) });

@@ -14,7 +14,7 @@ import { serve } from "./pxe";
 import { describePlan, interactiveSetup, physicalSteps, willExist } from "./flows";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type Settings, FORK, UPSTREAM, loadSettings, loadState, paths, saveSettings, validate } from "./settings";
+import { type Settings, FORK, UPSTREAM, applyT3osHome, loadSettings, loadState, paths, saveSettings, validate } from "./settings";
 import { build, finish, finishAll, flash, monitor, monitorFleet, status } from "./steps";
 import { TuiReporter, bytes } from "./ui";
 import pkg from "../package.json";
@@ -30,6 +30,7 @@ People:
 
 Steps (people and agents; add --agent for one JSON event per line):
   plan    [--from HOST]              copy the settings of a t3os PC you already have
+          [--vps]                    a VPS: reachable only over Tailscale or NetBird (add a key)
           [--source upstream|fork] [--repo owner/name] [--ref REF] [--name NAME] [--out FILE]
           read this computer and write the settings (default ${paths.settings.replace(paths.home, "~")})
   drives  list the USB drives that can take the installer
@@ -78,6 +79,13 @@ async function plan(values: Record<string, unknown>, reporter: Reporter): Promis
     reporter.emit({ type: "step", step: "detect", state: "done", message: `${host} is ${pc.hostname}, t3os ${pc.version ?? "(unknown version)"}` });
   }
   if (values.name) settings.hostname = values.name as string;
+  if (values.vps) {
+    // A VPS: reachable only over Tailscale or NetBird, with its own SSH host key.
+    settings.privateOnly = true;
+    settings.source = { ...FORK, ...(values.ref ? { ref: values.ref as string } : {}) };
+    settings.wifi = undefined;
+    settings.t3osHome = `${paths.home}/.config/t3os/vps/${settings.hostname ?? settings.hostnamePrefix ?? "1"}`;
+  }
   const problems = validate(settings, willExist);
   const file = saveSettings(settings, (values.out as string | undefined) ?? paths.settings);
   const { lines, copied } = describePlan(settings, machine);
@@ -142,6 +150,7 @@ async function main(argv: string[]): Promise<number> {
         serve: { type: "boolean" },
         "no-monitor": { type: "boolean" },
         from: { type: "string" },
+        vps: { type: "boolean" },
         "open-terminal": { type: "boolean" },
         build: { type: "string" },
         user: { type: "string" },
@@ -173,6 +182,13 @@ async function main(argv: string[]): Promise<number> {
   }
 
   try {
+    if (["build", "flash", "monitor", "finish", "serve"].includes(command)) {
+      try {
+        applyT3osHome(loadSettings(values.config));
+      } catch {
+        // no settings yet: the commands say so themselves
+      }
+    }
     switch (command) {
       case "plan":
         await plan(values, reporter);

@@ -38,6 +38,10 @@ export interface Settings {
   installPing: boolean;
   /** crypt(3) SHA-512 hash for the PC's own keyboard. Locked without it. */
   passwordHash?: string;
+  /** A VPS: reachable only over Tailscale or NetBird (T3OS_PRIVATE_ONLY). Needs a key for one. */
+  privateOnly?: boolean;
+  /** Its own SSH host key and known_hosts, such as ~/.config/t3os/vps-1 (T3OS_HOME). */
+  t3osHome?: string;
   /** how many PCs this stick sets up, for monitor and finish (Several PCs) */
   pcs?: number;
   /** "auto": the release's package layer. "none", or the path of a layer file. */
@@ -52,7 +56,9 @@ const home = homedir();
 export const paths = {
   home,
   /** stick/*.sh read T3OS_HOME (default ~/.config/t3os): host key, known_hosts, secrets. */
-  t3osHome: process.env.T3OS_HOME ?? join(home, ".config", "t3os"),
+  get t3osHome() {
+    return process.env.T3OS_HOME ?? join(home, ".config", "t3os");
+  },
   config: join(process.env.XDG_CONFIG_HOME ?? join(home, ".config"), "t3os-installer"),
   cache: join(process.env.XDG_CACHE_HOME ?? join(home, ".cache"), "t3os-installer"),
   get secrets() {
@@ -98,6 +104,7 @@ export function buildEnv(settings: Settings): string {
     ["NB_SETUP_KEY_FILE", settings.netbird && resolve(expandHome(settings.netbird.setupKeyFile))],
     ["NB_MANAGEMENT_URL", settings.netbird?.managementUrl],
     ["T3OS_INSTALL_PING", settings.installPing ? undefined : "0"],
+    ["T3OS_PRIVATE_ONLY", settings.privateOnly ? "1" : undefined],
     ["T3OS_LAYER", settings.layer === "auto" ? undefined : settings.layer === "none" ? "none" : resolve(expandHome(settings.layer))],
   ];
   return `${lines
@@ -131,10 +138,17 @@ export function validate(settings: Settings, exists: (path: string) => boolean =
   ];
   for (const [name, path] of files) if (path && !exists(expandHome(path))) problems.push(`${name}: there is no file ${path}`);
   if (settings.netbird && settings.source?.kind === "upstream") problems.push("netbird: upstream t3os cannot join NetBird; use the fork");
+  if (settings.privateOnly && !settings.tailscale && !settings.netbird) problems.push("a VPS needs a Tailscale or NetBird key, or nobody can reach it");
+  if (settings.privateOnly && settings.source?.kind === "upstream") problems.push("a VPS needs the fork (T3OS_PRIVATE_ONLY)");
   if (settings.netbird?.managementUrl && !/^https?:\/\/\S+$/.test(settings.netbird.managementUrl))
     problems.push("netbird.managementUrl: an address such as https://netbird.example.com");
   if (!["stable", "nightly", "preview"].includes(settings.t3codeChannel)) problems.push("t3codeChannel: stable, nightly or preview");
   return problems;
+}
+
+/** The t3os scripts read T3OS_HOME from the environment: a VPS has its own host key there. */
+export function applyT3osHome(settings: Settings | undefined): void {
+  if (settings?.t3osHome) process.env.T3OS_HOME = expandHome(settings.t3osHome);
 }
 
 export function loadSettings(file = paths.settings): Settings {

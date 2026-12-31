@@ -42,6 +42,10 @@ checkout. `bunx t3os-installer demo --agent --fast` prints the events of a whole
    changes, such as `wifi: {"ssid": "...", "passwordFile": "/path"}`, `tailscale: {"authKeyFile": "/path"}`
    or `netbird: {"setupKeyFile": "/path", "managementUrl": "https://..."}` (fork only; leave out
    `managementUrl` for NetBird's own service).
+   **A VPS:** `plan --agent --vps --name NAME`, then add `tailscale` or `netbird` with a key
+   file to `t3os.json` (it is reachable only that way). The user uploads the ISO from `build`'s
+   result to their provider and boots it; `monitor` finds it over the mesh, so this computer must
+   be on the same Tailscale or NetBird network.
    **One more PC like one the user has:** `plan --agent --from HOST` copies that t3os PC's settings
    over SSH (login, time zone, SSH keys, Wi-Fi, T3 Code channel, which t3os) and proposes the next
    name. `data.stillNeeded` says which keys it cannot copy (Tailscale, NetBird): ask the user for

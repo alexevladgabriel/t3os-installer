@@ -111,6 +111,20 @@ network (QEMU has its own DHCP), Secure Boot over the network, and real PCs. **T
 unencrypted over your network:** it goes only to PCs that network-booted from this server
 (by MAC), and only while it runs. Use it on your own network, with keys that work once.
 
+### A VPS, reachable only over Tailscale or NetBird
+
+Answer "It's a VPS" to "How does the PC get the installer?". It asks for Tailscale or NetBird
+and a key, gives the VPS its own SSH host key (`~/.config/t3os/vps/<name>`: the ISO goes to
+your provider, so it must not open your other PCs), and builds the ISO. You upload it as a
+custom ISO and boot the VPS from it, and the installer follows it over the mesh.
+
+On the VPS, the firewall trusts no private network (on a VPS that can be the provider's, with
+other customers), mDNS stays off, and SSH from the internet closes as soon as it joined. Until
+then SSH stays open with your key only, so a failed join cannot lock you out.
+
+Needs a provider that boots your own ISO and hands out addresses by DHCP, and this computer on
+the same Tailscale or NetBird network. Not tried on a real VPS yet.
+
 ### Which t3os
 
 | Source | What | When |
