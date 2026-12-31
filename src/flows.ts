@@ -74,8 +74,8 @@ async function chooseSource(): Promise<Settings["source"]> {
     await p.select({
       message: "Which t3os?",
       options: [
-        { value: "fork", label: `Fork ${FORK.repo}`, hint: "recommended: asks which disk, so Windows can stay on another disk" },
-        { value: "upstream", label: `Upstream ${UPSTREAM.repo}`, hint: "the newest release; erases the only internal disk" },
+        { value: "upstream", label: `Upstream ${UPSTREAM.repo}`, hint: "the official release; erases the only internal disk" },
+        { value: "fork", label: `Fork ${FORK.repo}`, hint: "asks which disk (Windows can stay on another one), NetBird, network installs" },
       ],
     }),
   );

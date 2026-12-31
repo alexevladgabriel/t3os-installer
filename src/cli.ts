@@ -27,7 +27,7 @@ People:
                 [--count N] [--serve]  several PCs, or a network install, with made-up steps
 
 Steps (people and agents; add --agent for one JSON event per line):
-  plan    [--source fork|upstream] [--repo owner/name] [--ref REF] [--name NAME] [--out FILE]
+  plan    [--source upstream|fork] [--repo owner/name] [--ref REF] [--name NAME] [--out FILE]
           read this computer and write the settings (default ${paths.settings.replace(paths.home, "~")})
   drives  list the USB drives that can take the installer
   build   [--config FILE]            download Ubuntu and the package layer, build the ISO
@@ -53,7 +53,7 @@ Options:
 `;
 
 function sourceFrom(values: Record<string, unknown>): Settings["source"] {
-  const kind = (values.source as string | undefined) ?? "fork";
+  const kind = (values.source as string | undefined) ?? "upstream";
   if (kind !== "fork" && kind !== "upstream") throw new InstallerError("USAGE", "--source is fork or upstream");
   const base = kind === "fork" ? FORK : UPSTREAM;
   return { kind, repo: (values.repo as string | undefined) ?? base.repo, ref: (values.ref as string | undefined) ?? base.ref };

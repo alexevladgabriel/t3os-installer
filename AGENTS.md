@@ -34,7 +34,8 @@ checkout. `bunx t3os-installer demo --agent --fast` prints the events of a whole
 
 ### Flow
 
-1. `plan --agent [--source fork|upstream] [--name NAME]`. Writes the settings to
+1. `plan --agent [--source upstream|fork] [--name NAME]` (upstream is the default; the fork has the
+   disk menu, NetBird and network installs). Writes the settings to
    `~/.config/t3os-installer/t3os.json` (or `--out FILE`) and prints a `result` with
    `data.plan` (lines to show), `data.copied` (what leaves this computer), `data.problems`,
    `data.drives`, `data.wifiNetworks` and `data.machine`. Show the plan. Edit `t3os.json` for

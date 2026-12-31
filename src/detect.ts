@@ -6,7 +6,7 @@ import { existsSync, readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { join } from "node:path";
 import { capture, which } from "./proc";
 import { driveLabel } from "./parse";
-import { type Settings, type Source, FORK, paths } from "./settings";
+import { type Settings, type Source, UPSTREAM, paths } from "./settings";
 
 export interface Drive {
   /** disk11 on macOS, sdb on Linux: what stick/flash.sh takes */
@@ -209,7 +209,7 @@ export function suggestName(taken: string[]): string {
 export const T3OS_KEY = join(home, ".ssh", "t3os");
 
 /** Everything the bootstrapped flow proposes. Only the name and the drive stay open. */
-export function proposeSettings(machine: Machine, source: Source = FORK): Settings {
+export function proposeSettings(machine: Machine, source: Source = UPSTREAM): Settings {
   return {
     source,
     hostname: suggestName(machine.sshHosts),

@@ -104,8 +104,8 @@ unencrypted over your network:** it goes only to PCs that network-booted from th
 
 | Source | What | When |
 |---|---|---|
-| `fork` (default) | [alexevladgabriel/t3os](https://github.com/alexevladgabriel/t3os), branch `installer` (disk menu, NetBird, network installs) | The installer lists the disks and asks which one. A disk with data needs the word ERASE; the others stay as they are. For a PC that keeps Windows on another disk. Can also join NetBird |
-| `upstream` | The newest [pingdotgg/t3os](https://github.com/pingdotgg/t3os) release, checked against its checksum and GitHub's attestation | The installer takes the only internal disk. Disconnect the others |
+| `upstream` (default) | The newest [pingdotgg/t3os](https://github.com/pingdotgg/t3os) release, checked against its checksum and GitHub's attestation | The installer takes the only internal disk. Disconnect the others |
+| `fork` | [alexevladgabriel/t3os](https://github.com/alexevladgabriel/t3os), branch `installer` (disk menu, NetBird, network installs) | The installer lists the disks and asks which one. A disk with data needs the word ERASE; the others stay as they are. For a PC that keeps Windows on another disk. Can also join NetBird |
 
 A fork checkout has no package layer of its own, so it uses the upstream release's layer of
 the same version (checked by the upstream `build.sh`).
