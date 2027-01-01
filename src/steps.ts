@@ -296,10 +296,10 @@ export async function finishAll(settings: Settings, reporter: Reporter, options:
 }
 
 /** monitor --count N: follows every PC of the last build until N are ready. */
-export async function monitorFleet(reporter: Reporter, count: number, override: Partial<State> = {}): Promise<Pc[]> {
+export async function monitorFleet(reporter: Reporter, count: number, override: Partial<State> = {}, network = false): Promise<Pc[]> {
   const state = { ...loadState(), ...override };
   if (!state.buildId || !state.user || !state.stickDir) throw new InstallerError("NO-BUILD", "no build to wait for", "run the build first, or pass --build and --user");
-  reporter.emit({ type: "step", step: "boot", state: "start", message: `waiting for ${count} PCs: start them from the USB drives` });
+  reporter.emit({ type: "step", step: "boot", state: "start", message: network ? `waiting for ${count} PC${count > 1 ? "s" : ""} to install and start from ${count > 1 ? "their disks" : "its disk"}` : `waiting for ${count} PCs: start them from the USB drives` });
   const pcs = await followFleet(reporter, {
     buildId: state.buildId,
     count,

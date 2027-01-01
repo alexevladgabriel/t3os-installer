@@ -11,7 +11,7 @@
 // from dnsmasq's log and this computer's ARP table), unless `open` is set. The TFTP files
 // (shim, grub, kernel, initrd, menu) hold no secrets.
 
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { InstallerError, type Reporter } from "./events";
 import { capture } from "./proc";
@@ -173,7 +173,7 @@ export async function prepareBootFiles(iso: string, dir: string, isoUrl: string)
 
 export interface DnsmasqFiles {
   tftp: string;
-  /** one file per PC that has the installer: dnsmasq ignores it, so it boots from its disk */
+  /** one line per PC that has the installer: dnsmasq ignores it, so it boots from its disk */
   served: string;
   log: string;
   pidFile: string;
@@ -183,7 +183,13 @@ export interface DnsmasqFiles {
 }
 
 /** Proxy DHCP and TFTP only: no DNS, and the router keeps handing out addresses. */
-export function dnsmasqConfig(net: Network, files: DnsmasqFiles): string {
+export function dnsmasqConfig(net: Network, files: DnsmasqFiles, only: string[] = []): string {
+  const limit = only.length
+    ? `# Only these PCs get an answer; every other PC on the network boots as it always does.
+${only.map((mac) => `dhcp-mac=set:t3os,${normalMac(mac)}`).join("\n")}
+dhcp-ignore=tag:!t3os
+`
+    : "";
   return `# t3os network install, made by t3os-installer. Proxy DHCP: the router keeps giving out
 # addresses; this only tells PCs that network-boot where the t3os installer is.
 port=0
@@ -200,11 +206,18 @@ pxe-service=BC_EFI,"Install t3os",bootx64.efi
 enable-tftp
 tftp-root=${files.tftp}
 # PCs that have the installer: ignored, so that after the install they start from their disk.
-dhcp-hostsdir=${files.served}
-`;
+# A file, not dhcp-hostsdir: macOS's dnsmasq has no hostsdir. It rereads the file on SIGHUP.
+dhcp-hostsfile=${files.served}
+${limit}`;
 }
 
-export type DnsmasqLine = { kind: "pxe"; mac: string; ip?: string } | { kind: "tftp"; file: string; ip: string } | { kind: "error"; text: string };
+export type DnsmasqLine =
+  | { kind: "pxe"; mac: string; ip?: string }
+  | { kind: "tftp"; file: string; ip: string }
+  /** UEFI firmware asks for a file's size, then stops the transfer and asks again: not a problem */
+  | { kind: "probe"; ip: string }
+  | { kind: "failed"; file: string; ip: string; text: string }
+  | { kind: "error"; text: string };
 
 /** The rule that makes dnsmasq ignore a PC that has the installer, and its file name. */
 export function servedRule(mac: string): { file: string; line: string } {
@@ -218,6 +231,10 @@ export function parseDnsmasqLine(line: string): DnsmasqLine | undefined {
   if (pxe) return { kind: "pxe", mac: normalMac(pxe[2]!), ip: pxe[1] };
   const sent = /\bsent (\S+) to (\d+\.\d+\.\d+\.\d+)/.exec(line);
   if (sent) return { kind: "tftp", file: sent[1]!.split("/").pop()!, ip: sent[2]! };
+  const probe = /\berror 8 User aborted the transfer received from (\d+\.\d+\.\d+\.\d+)/.exec(line);
+  if (probe) return { kind: "probe", ip: probe[1]! };
+  const failed = /\bfailed sending (\S+) to (\d+\.\d+\.\d+\.\d+)/.exec(line);
+  if (failed) return { kind: "failed", file: failed[1]!.split("/").pop()!, ip: failed[2]!, text: line.trim() };
   if (/dnsmasq/i.test(line) && /failed|cannot|error|permission denied|address already in use/i.test(line)) return { kind: "error", text: line.trim() };
   return undefined;
 }
@@ -301,6 +318,8 @@ export interface ServeOptions {
   iface?: string;
   /** serve the ISO to anyone on the network, not only to PCs that booted from here */
   open: boolean;
+  /** answer only these PCs (MAC addresses); empty: any PC that network-boots */
+  only?: string[];
   /** run dnsmasq here (sudo asks for the password), or have the user start it in a terminal */
   inline: boolean;
   openTerminal?: boolean;
@@ -316,9 +335,9 @@ export async function serve(reporter: Reporter, options: ServeOptions): Promise<
   mkdirSync(dir, { recursive: true });
   reporter.emit({ type: "step", step: "serve", state: "start", message: `preparing the network boot files on ${net.iface} (${net.ip})` });
   const boot = await prepareBootFiles(options.iso, dir, `http://${net.ip}:${options.port}/t3os.iso`);
-  const served = join(dir, "served");
-  rmSync(served, { recursive: true, force: true });
-  mkdirSync(served, { recursive: true });
+  rmSync(join(dir, "served"), { recursive: true, force: true }); // the old folder, from hostsdir
+  const served = join(dir, "served.hosts");
+  writeFileSync(served, "");
   const files: DnsmasqFiles = {
     tftp: boot.tftp,
     served,
@@ -329,13 +348,16 @@ export async function serve(reporter: Reporter, options: ServeOptions): Promise<
   };
   const conf = join(dir, "dnsmasq.conf");
   writeFileSync(files.log, "");
-  writeFileSync(conf, dnsmasqConfig(net, files));
+  const only = (options.only ?? []).map(normalMac);
+  writeFileSync(conf, dnsmasqConfig(net, files, only));
   const test = await capture(["dnsmasq", "--test", `--conf-file=${conf}`]);
   if (test.code !== 0) throw new InstallerError("BAD-DNSMASQ", `dnsmasq refuses its settings: ${test.err || test.out}`);
+  if (only.length) reporter.emit({ type: "info", step: "serve", message: `answers only ${only.join(", ")}; other PCs on the network are left alone` });
   reporter.emit({ type: "info", step: "serve", message: `boot files: Ubuntu's signed ${boot.shim} and netboot grub, and the kernel of the ISO` });
 
   const booted = new Set<string>(); // MACs that asked for a network boot here
   const macByIp = new Map<string, string>();
+  const probed = new Set<string>(); // PCs whose firmware stopped a transfer after asking its size
   const done = new Set<string>();
   const start = Date.now();
   const minutes = () => Math.floor((Date.now() - start) / 60_000);
@@ -370,13 +392,12 @@ export async function serve(reporter: Reporter, options: ServeOptions): Promise<
   }
 
   // A PC that has the installer must start from its disk after the install, also while the
-  // server still runs for other PCs: dnsmasq ignores it from now on. Linux reads the new file
-  // by itself; macOS needs a SIGHUP (only when dnsmasq runs here, with sudo still unlocked).
+  // server still runs for other PCs: dnsmasq ignores it from now on. dnsmasq rereads the file
+  // on a SIGHUP (only when dnsmasq runs here, with sudo still unlocked).
   async function ignoreFromNowOn(ip: string) {
     const mac = macByIp.get(ip) ?? (await macOf(ip));
     if (!mac) return;
-    const rule = servedRule(mac);
-    writeFileSync(join(served, rule.file), rule.line);
+    appendFileSync(served, servedRule(mac).line);
     if (dnsmasq && existsSync(files.pidFile)) {
       const pid = (await Bun.file(files.pidFile).text()).trim();
       if (/^\d+$/.test(pid)) await capture(["sudo", "-n", "kill", "-HUP", pid]);
@@ -428,11 +449,21 @@ export async function serve(reporter: Reporter, options: ServeOptions): Promise<
         const parsed = parseDnsmasqLine(line);
         if (!parsed) continue;
         if (parsed.kind === "pxe") {
+          if (only.length && !only.includes(parsed.mac)) continue; // dnsmasq ignored it
           if (!booted.has(parsed.mac)) reporter.emit({ type: "pc", pc: parsed.mac, address: parsed.ip ?? "?", state: "booted", step: "asked for a network boot", minutes: minutes() });
           booted.add(parsed.mac);
           if (parsed.ip) macByIp.set(parsed.ip, parsed.mac);
-        } else if (parsed.kind === "tftp") say(parsed.ip, "booted", `got ${parsed.file}`);
-        else reporter.emit({ type: "warn", step: "serve", message: parsed.text });
+        } else if (parsed.kind === "tftp") {
+          // the first request has no address in the log: find the MAC, so it stays one row
+          if (!macByIp.has(parsed.ip)) {
+            const mac = await macOf(parsed.ip);
+            if (mac) macByIp.set(parsed.ip, mac);
+          }
+          say(parsed.ip, "booted", `got ${parsed.file}`);
+        } else if (parsed.kind === "probe") probed.add(parsed.ip);
+        else if (parsed.kind === "failed") {
+          if (!probed.delete(parsed.ip)) reporter.emit({ type: "warn", step: "serve", message: parsed.text });
+        } else reporter.emit({ type: "warn", step: "serve", message: parsed.text });
       }
       read = text.length;
       await Bun.sleep(1000);

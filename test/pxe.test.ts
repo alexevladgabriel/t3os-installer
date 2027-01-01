@@ -50,11 +50,19 @@ describe("dnsmasq", () => {
     for (const line of ["port=0", "dhcp-range=192.0.2.0,proxy,255.255.255.0", "enable-tftp", `tftp-root=${tmp}`, 'pxe-service=x86-64_EFI,"Install t3os",bootx64.efi'])
       expect(conf).toContain(`${line}\n`);
     expect(conf).not.toMatch(/^dhcp-range=.*,\d+h$/m); // never hands out addresses itself
-    expect(conf).toContain(`dhcp-hostsdir=${tmp}\n`); // PCs that have the installer: ignored
+    expect(conf).toContain(`dhcp-hostsfile=${tmp}\n`);
+    expect(conf).not.toMatch(/^dhcp-hostsdir/m); // macOS dnsmasq refuses it at start, not in --test
     expect(servedRule("A:B:C:0:1:FF")).toEqual({ file: "0a-0b-0c-00-01-ff", line: "0a:0b:0c:00:01:ff,ignore\n" });
     if (Bun.which("dnsmasq")) {
       writeFileSync(join(tmp, "dnsmasq.conf"), conf);
       const check = Bun.spawnSync(["dnsmasq", "--test", `--conf-file=${join(tmp, "dnsmasq.conf")}`]);
+      expect(check.exitCode, check.stderr.toString()).toBe(0);
+    }
+    const limited = dnsmasqConfig(net, { tftp: tmp, served: tmp, log: join(tmp, "log"), pidFile: join(tmp, "pid"), user, group }, ["D8:BB:C1:3D:64:48"]);
+    expect(limited).toContain("dhcp-mac=set:t3os,d8:bb:c1:3d:64:48\ndhcp-ignore=tag:!t3os\n");
+    if (Bun.which("dnsmasq")) {
+      writeFileSync(join(tmp, "limited.conf"), limited);
+      const check = Bun.spawnSync(["dnsmasq", "--test", `--conf-file=${join(tmp, "limited.conf")}`]);
       expect(check.exitCode, check.stderr.toString()).toBe(0);
     }
     rmSync(tmp, { recursive: true, force: true });
@@ -63,6 +71,9 @@ describe("dnsmasq", () => {
     expect(parseDnsmasqLine("Dec 31 18:00:01 dnsmasq-dhcp[812]: 3253 PXE(en0) 52:54:00:12:34:56 proxy")).toEqual({ kind: "pxe", mac: "52:54:00:12:34:56", ip: undefined });
     expect(parseDnsmasqLine("Dec 31 18:00:02 dnsmasq-dhcp[812]: 3253 PXE(en0) 192.0.2.51 52:54:00:12:34:56 bootx64.efi")).toEqual({ kind: "pxe", mac: "52:54:00:12:34:56", ip: "192.0.2.51" });
     expect(parseDnsmasqLine("Dec 31 18:00:03 dnsmasq-tftp[812]: sent /Users/x/.cache/t3os-installer/pxe/tftp/grubx64.efi to 192.0.2.51")).toEqual({ kind: "tftp", file: "grubx64.efi", ip: "192.0.2.51" });
+    // real lines from a PC's UEFI firmware: it asks the size, stops, then downloads
+    expect(parseDnsmasqLine("Jan  1 17:58:22 dnsmasq-tftp[60456]: error 8 User aborted the transfer received from 192.0.2.53")).toEqual({ kind: "probe", ip: "192.0.2.53" });
+    expect(parseDnsmasqLine("Jan  1 17:58:22 dnsmasq-tftp[60456]: failed sending /Users/x/.cache/t3os-installer/pxe/tftp/bootx64.efi to 192.0.2.53")).toMatchObject({ kind: "failed", file: "bootx64.efi", ip: "192.0.2.53" });
     expect(parseDnsmasqLine("Dec 31 18:00:00 dnsmasq[812]: failed to bind DHCP server socket: Address already in use")?.kind).toBe("error");
     expect(parseDnsmasqLine("Dec 31 18:00:00 dnsmasq-dhcp[812]: 3253 vendor class: PXEClient:Arch:00007")).toBeUndefined();
   });

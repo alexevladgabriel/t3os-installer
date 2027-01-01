@@ -42,7 +42,7 @@ Steps (people and agents; add --agent for one JSON event per line):
           [--count N]                follow N PCs from one stick at once, in one table
   finish  [--config FILE] [--no-github]        ssh config, agent screens, GitHub login
           [--all]                    every PC that monitor --count found
-  serve   [--count N] [--port 8080] [--interface en0] [--open] [--no-monitor] [--open-terminal]
+  serve   [--count N] [--port 8080] [--interface en0] [--mac D8-BB-C1-3D-64-48] [--open] [--no-monitor] [--open-terminal]
           network install (PXE): PCs boot the installer from this computer, no USB drive.
           Needs dnsmasq and a cable. Then follows the N PCs like monitor --count
   status  HOST                       what a t3os PC says about itself
@@ -146,6 +146,7 @@ async function main(argv: string[]): Promise<number> {
         all: { type: "boolean" },
         port: { type: "string" },
         interface: { type: "string" },
+        mac: { type: "string", multiple: true },
         open: { type: "boolean" },
         serve: { type: "boolean" },
         "no-monitor": { type: "boolean" },
@@ -177,7 +178,7 @@ async function main(argv: string[]): Promise<number> {
       return 2;
     }
     if (!process.stdin.isTTY) return process.stdout.write(HELP), 2;
-    await interactiveSetup({ verbose: values.verbose, dryRun: values["dry-run"], custom: values.custom });
+    await interactiveSetup({ verbose: values.verbose, dryRun: values["dry-run"], custom: values.custom, only: macs(values.mac) });
     return Number(process.exitCode ?? 0);
   }
 
@@ -295,10 +296,10 @@ async function main(argv: string[]): Promise<number> {
           const yes = await p.confirm({ message: "Start the network install?", initialValue: false });
           if (yes !== true) return 1;
         }
-        const pcs = await serve(reporter, { iso: state.iso, count, port, iface: values.interface, open: !!values.open, inline: !agent, openTerminal: values["open-terminal"] });
+        const pcs = await serve(reporter, { iso: state.iso, count, port, iface: values.interface, only: macs(values.mac), open: !!values.open, inline: !agent, openTerminal: values["open-terminal"] });
         reporter.emit({ type: "info", step: "serve", message: `${pcs.length} PCs have the installer: ${pcs.join(", ")}` });
         if (!values["no-monitor"]) {
-          const fleet = await monitorFleet(reporter, count);
+          const fleet = await monitorFleet(reporter, count, {}, true);
           reporter.emit({ type: "result", command, ok: true, data: { served: pcs, pcs: fleet.map(({ name, address, state, step }) => ({ name, address, state, step })) } });
         } else reporter.emit({ type: "result", command, ok: true, data: { served: pcs } });
         break;
@@ -350,3 +351,12 @@ async function main(argv: string[]): Promise<number> {
 }
 
 process.exit(await main(Bun.argv.slice(2)));
+
+/** --mac D8-BB-C1-3D-64-48 (Windows) or d8:bb:c1:3d:64:48: the PCs a network install answers. */
+function macs(list: string[] | undefined): string[] {
+  return (list ?? []).map((mac) => {
+    const normal = mac.trim().toLowerCase().replaceAll("-", ":");
+    if (!/^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/.test(normal)) throw new InstallerError("USAGE", `--mac ${mac} is not a MAC address`, "like D8-BB-C1-3D-64-48, as Windows shows it");
+    return normal;
+  });
+}

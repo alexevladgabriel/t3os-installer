@@ -387,12 +387,12 @@ async function chooseDrives(dryRun: boolean): Promise<Drive[]> {
   return drives.filter((drive) => ids.includes(drive.id));
 }
 
-async function runFleet(settings: Settings, machine: Machine, reporter: TuiReporter, drives: Drive[], network: boolean): Promise<void> {
+async function runFleet(settings: Settings, machine: Machine, reporter: TuiReporter, drives: Drive[], network: boolean, only: string[] = []): Promise<void> {
   const count = settings.pcs ?? 1;
   await build(settings, reporter);
   if (network) {
     const iso = loadState().iso!;
-    await serve(reporter, { iso, count, port: 8080, open: false, inline: true });
+    await serve(reporter, { iso, count, port: 8080, open: false, inline: true, only });
   } else {
     p.log.step(`Writing ${drives.length} USB drive${drives.length > 1 ? "s" : ""}. It asks for the password of this computer.`);
     for (const drive of drives) await flash(drive, reporter, { inline: true });
@@ -402,15 +402,15 @@ async function runFleet(settings: Settings, machine: Machine, reporter: TuiRepor
       `Your turn: start ${count} PCs`,
     );
   }
-  const pcs = await monitorFleet(reporter, count);
+  const pcs = await monitorFleet(reporter, count, {}, network);
   const named = pcs.filter((pc) => pc.name !== "t3os" && (pc.state === "ready" || pc.state === "incomplete"));
   const connect = bail(await p.confirm({ message: `Connect ${named.length > 1 ? `all ${named.length} PCs` : named[0]?.name ?? "the PC"} now: ssh config, agent screens${machine.gh ? ", GitHub" : ""}?` }));
   if (connect) await finishAll(settings, reporter, { github: !!machine.gh, inline: true });
   p.outro([pc.green(`${named.length > 1 ? `${named.length} PCs are` : `${named[0]?.name ?? "The PC"} is`} ready.`), ...named.map((pc) => `  ssh ${pc.name}`), "  T3 Code: Settings → Environments, add the PC"].join("\n"));
 }
 
-async function runInstall(settings: Settings, machine: Machine, reporter: TuiReporter, options: { dryRun?: boolean; delivery?: Delivery } = {}): Promise<void> {
-  const { dryRun = false, delivery = "usb" } = options;
+async function runInstall(settings: Settings, machine: Machine, reporter: TuiReporter, options: { dryRun?: boolean; delivery?: Delivery; only?: string[] } = {}): Promise<void> {
+  const { dryRun = false, delivery = "usb", only = [] } = options;
   const network = delivery === "network";
   const vps = delivery === "vps";
   const problems = validate(settings, willExist);
@@ -444,7 +444,7 @@ async function runInstall(settings: Settings, machine: Machine, reporter: TuiRep
   }
   applyT3osHome(settings);
   if (vps) return runVps(settings, machine, reporter);
-  if (network || count > 1) return runFleet(settings, machine, reporter, drives, network);
+  if (network || count > 1) return runFleet(settings, machine, reporter, drives, network, only);
   const drive = drives[0]!;
   await build(settings, reporter);
   p.log.step("Writing the USB drive. It asks for the password of this computer.");
@@ -524,7 +524,7 @@ async function myPcs(reporter: TuiReporter): Promise<void> {
   } else p.note(await status(choice, reporter), choice);
 }
 
-export async function interactiveSetup(options: { verbose?: boolean; dryRun?: boolean; custom?: boolean } = {}): Promise<void> {
+export async function interactiveSetup(options: { verbose?: boolean; dryRun?: boolean; custom?: boolean; only?: string[] } = {}): Promise<void> {
   p.intro(pc.bgMagenta(pc.white(options.dryRun ? " t3os installer · dry run " : " t3os installer ")));
   // A dry run saves nothing: keys and passwords typed into it go to a folder that is deleted.
   if (options.dryRun) {
@@ -560,7 +560,7 @@ export async function interactiveSetup(options: { verbose?: boolean; dryRun?: bo
       return;
     }
     const { settings, delivery } = await simpleSettings(machine);
-    await runInstall(settings, machine, reporter, { dryRun: options.dryRun, delivery });
+    await runInstall(settings, machine, reporter, { dryRun: options.dryRun, delivery, only: options.only });
   } catch (error) {
     if (error instanceof InstallerError) reporter.emit({ type: "error", code: error.code, message: error.message, hint: error.hint });
     else reporter.emit({ type: "error", code: "UNEXPECTED", message: (error as Error).stack ?? String(error) });
