@@ -97,19 +97,49 @@ The same as commands: `flash --drive disk11 --drive disk12`, `monitor --count 10
    addresses) and serves those files over TFTP.
 3. The PC's kernel downloads the ISO over HTTP from here, and t3os installs as from a USB
    drive: the disk menu, then Ubuntu.
-4. When the PCs have the installer, the server stops, and the table follows them.
+4. When the PCs have the installer, dnsmasq stops. The HTTP server stays up while they
+   install: with a fork ISO, each PC reports the step that its screen shows, and the table
+   shows it (`2 of 4 · Copying files: 1.2 of about 5.0 GB`). It stops when the PCs are ready.
+
+`--mac 00-00-5E-00-53-01` (the MAC as Windows shows it, repeatable) answers only those PCs;
+every other PC on the network boots as it always does.
 
 Needs `dnsmasq` (`brew install dnsmasq`, or `apt install dnsmasq`), `sudo` for it, a cable,
 network boot turned on in each PC's firmware, and 8 GB of RAM in each PC: it holds the 4 GB
 installer in memory while Ubuntu installs. A PC that has the installer is ignored from then on,
 so after the install it starts from its disk, also while the server still serves other PCs.
 
-Checked in a virtual PC (QEMU, UEFI): network boot of Ubuntu's signed shim and grub, the ISO
-over HTTP, the disk menu with an empty disk and one with data, and Ubuntu copying onto the
-empty one while the other stayed unchanged. Not checked yet: dnsmasq's proxy DHCP on a real
-network (QEMU has its own DHCP), Secure Boot over the network, and real PCs. **The ISO holds your keys and travels
-unencrypted over your network:** it goes only to PCs that network-booted from this server
-(by MAC), and only while it runs. Use it on your own network, with keys that work once.
+**What the PC shows.** The screen is never black. GRUB's menu counts down by itself, then
+says what it loads:
+
+![The network boot menu: Install t3os over the network, asks before erasing a disk](docs/images/network-1-menu.png)
+
+![GRUB: loading the start files from this computer](docs/images/network-2-loading.png)
+
+The download of the installer, then the t3os screen by itself:
+
+![Downloading the installer: 1.4 of 3.1 GB (43%), with a bar](docs/images/network-3-download.png)
+
+![The installer is here. The t3os screen comes next by itself](docs/images/network-4-installer-here.png)
+
+![The t3os screen: Install Ubuntu on the empty disk, leave the network cable in](docs/images/network-5-t3os-screen.png)
+
+When the download breaks (the server stopped, the cable came out), the PC says where and what
+to do, and nothing was written to a disk:
+
+![The download stopped at 1.0 of 4.1 GB, restart the PC and network-boot it again](docs/images/network-6-download-stopped.png)
+
+These screens come from a small second initrd that `serve` adds next to Ubuntu's (a casper
+script that draws the download on the first screen). Ubuntu's signed shim, grub and kernel are
+unchanged. The screenshots are from a virtual PC.
+
+Checked on a real PC: network boot over real dnsmasq proxy DHCP on a home network, the 4 GB
+ISO over HTTP, and t3os installed onto the empty NVMe next to Windows, which stayed unchanged.
+Checked in a virtual PC (QEMU, UEFI): everything above, the disk menu with an empty disk and
+one with data, and the PC's step reports. Not checked yet: many PCs at once. **The ISO holds
+your keys and travels unencrypted over your network:** it goes only to PCs that network-booted
+from this server (by MAC), and only while it runs. Use it on your own network, with keys that
+work once.
 
 ### A VPS, reachable only over Tailscale or NetBird
 
