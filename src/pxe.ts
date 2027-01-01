@@ -16,6 +16,7 @@ import type { AddressInfo } from "node:net";
 import { appendFileSync, copyFileSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { InstallerError, type Reporter } from "./events";
+import { screenInitrd } from "./netscreen";
 import { capture } from "./proc";
 import { paths } from "./settings";
 
@@ -121,17 +122,22 @@ export function bootArgs(grubCfg: string): string {
  * initramfs, a RAM disk of half the memory by default: on 8 GB, the 4 GB ISO does not fit.
  * initramfs_options (Linux 6.18 and later) lets it use 90%.
  */
-export function grubConfig(isoArgs: string, isoUrl: string): string {
+export function grubConfig(isoArgs: string, isoUrl: string, screen = false): string {
   const net = `ip=dhcp url=${isoUrl} cloud-config-url=/dev/null initramfs_options=size=90%`;
   // Before "---": what comes after it is for the installed system, not the installer.
   const at = isoArgs.search(/(^|\s)---(\s|$)/);
   const args = at < 0 ? `${isoArgs} ${net}` : `${isoArgs.slice(0, at).trim()} ${net} ${isoArgs.slice(at).trim()}`.trim();
+  const server = new URL(isoUrl).hostname;
+  // grub prints these while it loads the kernel and the initrd over TFTP (100 MB, slow).
+  // t3os.cpio: the download screen (netscreen.ts), loaded after Ubuntu's initrd.
   return `# t3os network install, made by t3os-installer. The arguments come from the ISO's own menu.
 set default=0
 set timeout=5
 menuentry "Install t3os over the network, asks before erasing a disk" {
+    echo "t3os: loading the start files from ${server} (about 100 MB, up to a minute)..."
     linux /vmlinuz ${args}
-    initrd /initrd
+    initrd /initrd${screen ? " /t3os.cpio" : ""}
+    echo "t3os: starting. The next screen shows the download of the installer."
 }
 `;
 }
@@ -164,7 +170,9 @@ export async function prepareBootFiles(iso: string, dir: string, isoUrl: string)
   await extractFromIso(iso, "/casper/vmlinuz", join(tftp, "vmlinuz"));
   await extractFromIso(iso, "/casper/initrd", join(tftp, "initrd"));
   await extractFromIso(iso, "/boot/grub/grub.cfg", join(dir, "iso-grub.cfg"));
-  writeFileSync(join(tftp, "grub", "grub.cfg"), grubConfig(bootArgs(await Bun.file(join(dir, "iso-grub.cfg")).text()), isoUrl));
+  const screen = screenInitrd(new Uint8Array(await Bun.file(join(tftp, "initrd")).arrayBuffer()), statSync(iso).size, new URL(isoUrl).hostname);
+  if (screen) writeFileSync(join(tftp, "t3os.cpio"), screen);
+  writeFileSync(join(tftp, "grub", "grub.cfg"), grubConfig(bootArgs(await Bun.file(join(dir, "iso-grub.cfg")).text()), isoUrl, !!screen));
   rmSync(debs, { recursive: true, force: true });
   for (const name of ["shim.deb", "grub.deb"]) rmSync(join(dir, name), { force: true });
   return { tftp, shim };
