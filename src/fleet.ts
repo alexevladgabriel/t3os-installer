@@ -48,6 +48,14 @@ export function finalState(reply: Reply): PcState {
   return reply.step.startsWith("ready: ") && !/(Tailscale|NetBird) not joined/.test(reply.step) ? "ready" : "incomplete";
 }
 
+/**
+ * The PC's screen ends with "ssh <user>@<name>", which works on the PC's own network name.
+ * This computer knows that name only after finish writes ~/.ssh/config, so say that.
+ */
+export function forThisComputer(step: string): string {
+  return step.replace(/\bssh \S+@(\S+)/, "ssh $1 works after finish");
+}
+
 const REMOTE = (since: number) => `
 cat /etc/t3os/build-id; hostname; echo "$(sed -n "s/^  t3os: //p" /etc/issue /etc/issue.d/t3os.issue)"
 if [ -e /var/lib/t3os/done ] && [ "$(systemctl show -p ConditionResult --value t3os-firstboot)" = no ]; then
@@ -142,7 +150,7 @@ export async function followFleet(reporter: Reporter, options: FleetOptions): Pr
       let pc = pcs.get(key) ?? (known && (known[0].startsWith("@") || known[0] === key) ? known[1] : undefined);
       if (pc && known && known[1] === pc && known[0] !== key) pcs.delete(known[0]);
       const state = finalState(reply);
-      const step = reply.step || "first boot";
+      const step = forThisComputer(reply.step || "first boot");
       if (!pc) {
         pc = { name: reply.name, address, step, state, firstSeen: now(), misses: 0 };
         pcs.set(key, pc);

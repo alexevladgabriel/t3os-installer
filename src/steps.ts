@@ -9,7 +9,7 @@ import { InstallerError, type Reporter } from "./events";
 import { parseBuilt, parseFlashStatus, parseWaitLine } from "./parse";
 import { capture, interactive, stream } from "./proc";
 import { type Settings, type State, buildEnv, expandHome, loadState, paths, saveState, shellQuote, validate } from "./settings";
-import { type Pc, findScript, followFleet, sshProbe } from "./fleet";
+import { type Pc, findScript, followFleet, forThisComputer, sshProbe } from "./fleet";
 import { prepareSource } from "./source";
 
 /** Makes ~/.ssh/t3os when it is the chosen key, and puts its public half in authorized_keys. */
@@ -155,7 +155,7 @@ export async function monitor(reporter: Reporter, override: Partial<State> = {})
     if (!parsed) return reporter.emit({ type: "log", step: "boot", line: from === "err" ? `! ${line}` : line });
     if (parsed.kind === "ready") address = parsed.address;
     else if (parsed.kind === "incomplete") incomplete = parsed.text;
-    else reporter.emit({ type: "progress", step: "boot", percent: -1, message: `${parsed.minutes} min  ${parsed.text}` });
+    else reporter.emit({ type: "progress", step: "boot", percent: -1, message: `${parsed.minutes} min  ${forThisComputer(parsed.text)}` });
   });
   if (!address) {
     reporter.emit({ type: "step", step: "boot", state: "fail", message: "the PC was not ready in time" });

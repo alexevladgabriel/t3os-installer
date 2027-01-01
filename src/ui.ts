@@ -13,6 +13,29 @@ type Active =
 /** Steps whose progress messages are separate steps of their own, shown as a checklist. */
 const CHECKLIST: StepId[] = ["boot", "finish"];
 
+type PcEvent = Extract<Event, { type: "pc" }>;
+
+/**
+ * One row per PC. A PC changes its label on the way: its MAC while it boots from the network,
+ * "t3os" in the first minutes, then its host name. Its address stays, so a row with the same
+ * address is the same PC: its row takes the new label, in the same place.
+ */
+export function placePc(rows: Map<string, PcEvent>, event: PcEvent): Map<string, PcEvent> {
+  const key = event.pc === "t3os" ? `@${event.address}` : event.pc;
+  const same = (k: string, row: PcEvent) => k === key || (event.address !== "?" && row.address === event.address);
+  const next: [string, PcEvent][] = [];
+  let placed = false;
+  for (const [k, row] of rows) {
+    if (!same(k, row)) next.push([k, row]);
+    else if (!placed) {
+      next.push([key, event]);
+      placed = true;
+    }
+  }
+  if (!placed) next.push([key, event]);
+  return new Map(next);
+}
+
 export class TuiReporter implements Reporter {
   readonly agent = false;
   private active?: Active;
@@ -20,7 +43,7 @@ export class TuiReporter implements Reporter {
   private message = "";
   private queued: (() => void)[] = [];
   /** the PCs of a fleet, drawn as a table that redraws in place */
-  private pcs = new Map<string, Extract<Event, { type: "pc" }>>();
+  private pcs = new Map<string, PcEvent>();
   private drawn = 0;
 
   constructor(private readonly verbose = false) {}
@@ -85,16 +108,7 @@ export class TuiReporter implements Reporter {
           this.active.ui.stop(this.message);
           this.active = undefined;
         }
-        // A PC is "t3os" until first boot names it: then its row moves to the new name.
-        const key = event.pc === "t3os" ? `@${event.address}` : event.pc;
-        const old = `@${event.address}`;
-        if (event.pc !== "t3os" && this.pcs.has(old) && !this.pcs.has(key)) {
-          // keep its row where it was
-          this.pcs = new Map([...this.pcs].map(([k, v]) => (k === old ? [key, event] : [k, v])));
-        } else {
-          this.pcs.delete(event.pc !== "t3os" ? old : "");
-          this.pcs.set(key, event);
-        }
+        this.pcs = placePc(this.pcs, event);
         if (!process.stdout.isTTY) p.log.message(`${event.pc}  ${event.address}  ${event.minutes} min  ${event.step}`);
         this.drawFleet();
         return;

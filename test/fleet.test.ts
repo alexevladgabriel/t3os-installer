@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { MemoryReporter } from "../src/events";
-import { type Reply, finalState, followFleet, parseReply } from "../src/fleet";
+import { type Reply, finalState, followFleet, forThisComputer, parseReply } from "../src/fleet";
 
 const reply = (build: string, name: string, step: string, end = ""): Reply => parseReply(`${build}\n${name}\n${step}${end}`)!;
 
@@ -34,6 +34,14 @@ describe("the probe of wait.sh", () => {
   });
 });
 
+describe("forThisComputer", () => {
+  test("the PC's ssh line says that its name works here after finish", () => {
+    expect(forThisComputer("ready: ssh sam@t3os-aa01 (only over Tailscale or NetBird)")).toBe("ready: ssh t3os-aa01 works after finish (only over Tailscale or NetBird)");
+    expect(forThisComputer("incomplete, docker failed (see /var/lib/t3os/docker.log): ssh sam@box")).toBe("incomplete, docker failed (see /var/lib/t3os/docker.log): ssh box works after finish");
+    expect(forThisComputer("installing packages")).toBe("installing packages");
+  });
+});
+
 describe("followFleet", () => {
   test("follows three PCs at once: named late, one missing NetBird, one with a new address", async () => {
     const r = (name: string, step: string, end = "") => reply("build-1", name, step, end);
@@ -57,6 +65,8 @@ describe("followFleet", () => {
     expect(events.some((e) => e.type === "pc" && e.pc === "someone-else")).toBe(false);
     expect(events.some((e) => e.type === "pc" && e.pc === "t3os-cc03" && e.state === "lost")).toBe(true);
     expect(events.filter((e) => e.type === "pc" && e.pc === "t3os").length).toBe(2); // before their names
+    const last = events.findLast((e) => e.type === "pc" && e.pc === "t3os-aa01");
+    expect(last?.type === "pc" && last.step).toBe("ready: ssh t3os-aa01 works after finish");
   });
 
   test("a PC that was ready before counts, and the time limit ends it", async () => {

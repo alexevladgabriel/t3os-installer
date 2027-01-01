@@ -79,8 +79,8 @@ goes black). Then one table follows all PCs, and one step connects them all:
 ```
 ◇  waiting for 3 PCs: start them from the USB drives
 │  2 of 3 PCs done, 1 with something missing
-│  ◇ t3os-aa01        192.168.1.51      14 min  ready: ssh sam@t3os-aa01
-│  ▲ t3os-bb02        192.168.1.52      16 min  ready: ssh sam@t3os-bb02 (NetBird not joined: ...)
+│  ◇ t3os-aa01        192.168.1.51      14 min  ready: ssh t3os-aa01 works after finish
+│  ▲ t3os-bb02        192.168.1.52      16 min  ready: ssh t3os-bb02 works after finish (NetBird not joined: ...)
 │  ◒ t3os-cc03        192.168.1.53       9 min  installing dev tools (slow)
 ```
 

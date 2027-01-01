@@ -98,7 +98,7 @@ export async function playFleetDemo(reporter: Reporter, options: { count?: numbe
     }
     for (let percent = 0; percent <= 100; percent += 20) {
       await wait(500);
-      for (const pc of pcs) reporter.emit({ type: "pc", pc: pc.mac, address: pc.ip, state: percent < 100 ? "downloading" : "installing", step: percent < 100 ? `downloading the installer: ${percent}% of 4.1 GB` : "the whole installer was sent; Ubuntu installs now", minutes: 2 });
+      for (const pc of pcs) reporter.emit({ type: "pc", pc: pc.mac, address: pc.ip, state: percent < 100 ? "downloading" : "installing", step: percent < 100 ? `downloading the installer: ${percent}% of 4.1 GB` : "has the whole installer; the t3os installer starts (about a minute)", minutes: 2 });
     }
     reporter.emit({ type: "info", step: "serve", message: `${count} PCs have the installer` });
   }
@@ -112,7 +112,7 @@ export async function playFleetDemo(reporter: Reporter, options: { count?: numbe
   for (const [i, pc] of pcs.entries()) {
     await wait(600);
     const missing = i === 1;
-    reporter.emit({ type: "pc", pc: pc.name, address: pc.ip, state: missing ? "incomplete" : "ready", step: `ready: ssh scai@${pc.name}${missing ? " (NetBird not joined: setup key is invalid)" : ""}`, minutes: 16 + i });
+    reporter.emit({ type: "pc", pc: pc.name, address: pc.ip, state: missing ? "incomplete" : "ready", step: `ready: ssh ${pc.name} works after finish${missing ? " (NetBird not joined: setup key is invalid)" : ""}`, minutes: 16 + i });
   }
   reporter.emit({ type: "warn", step: "boot", message: `${pcs[1]!.name}: ready, but NetBird not joined: setup key is invalid` });
   reporter.emit({ type: "step", step: "boot", state: "done", message: `${count} PCs are ready (1 with something missing)` });
