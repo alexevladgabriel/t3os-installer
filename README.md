@@ -120,18 +120,22 @@ The download of the installer, then the t3os screen by itself:
 
 ![Downloading the installer: 1.4 of 3.1 GB (43%), with a bar](docs/images/network-3-download.png)
 
-![The installer is here. The t3os screen comes next by itself](docs/images/network-4-installer-here.png)
+![The installer is here. Starting the t3os installer](docs/images/network-4-installer-here.png)
 
-![The t3os screen: Install Ubuntu on the empty disk, leave the network cable in](docs/images/network-5-t3os-screen.png)
+![t3os installer: starting, the t3os screen comes next by itself](docs/images/network-4b-starting.png)
+
+![The t3os screen: Install t3os on the empty disk, leave the network cable in](docs/images/network-5-t3os-screen.png)
 
 When the download breaks (the server stopped, the cable came out), the PC says where and what
 to do, and nothing was written to a disk:
 
 ![The download stopped at 1.0 of 4.1 GB, restart the PC and network-boot it again](docs/images/network-6-download-stopped.png)
 
-These screens come from a small second initrd that `serve` adds next to Ubuntu's (a casper
-script that draws the download on the first screen). Ubuntu's signed shim, grub and kernel are
-unchanged. The screenshots are from a virtual PC.
+These screens come from a small second initrd that `serve` adds next to Ubuntu's: a casper
+script draws the download on the first screen, and another one names t3os on the live system's
+login screen (it said "Ubuntu 26.04 LTS ubuntu-server"), with `hostname=t3os-installer` on the
+kernel line. Ubuntu's signed shim, grub and kernel are unchanged. After the install, the PC's
+boot menu lists "t3os", not "ubuntu" (fork ISOs). The screenshots are from a virtual PC.
 
 Checked on a real PC: network boot over real dnsmasq proxy DHCP on a home network, the 4 GB
 ISO over HTTP, and t3os installed onto the empty NVMe next to Windows, which stayed unchanged.
