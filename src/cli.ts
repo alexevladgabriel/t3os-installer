@@ -296,12 +296,16 @@ async function main(argv: string[]): Promise<number> {
           const yes = await p.confirm({ message: "Start the network install?", initialValue: false });
           if (yes !== true) return 1;
         }
-        const pcs = await serve(reporter, { iso: state.iso, count, port, iface: values.interface, only: macs(values.mac), open: !!values.open, inline: !agent, openTerminal: values["open-terminal"] });
+        const { pcs, stop } = await serve(reporter, { iso: state.iso, count, port, iface: values.interface, only: macs(values.mac), open: !!values.open, inline: !agent, openTerminal: values["open-terminal"] });
         reporter.emit({ type: "info", step: "serve", message: `${pcs.length} PCs have the installer: ${pcs.join(", ")}` });
         if (!values["no-monitor"]) {
-          const fleet = await monitorFleet(reporter, count, {}, true);
+          // the server stays up meanwhile: the PCs report their install steps to it
+          const fleet = await monitorFleet(reporter, count, {}, true).finally(stop);
           reporter.emit({ type: "result", command, ok: true, data: { served: pcs, pcs: fleet.map(({ name, address, state, step }) => ({ name, address, state, step })) } });
-        } else reporter.emit({ type: "result", command, ok: true, data: { served: pcs } });
+        } else {
+          stop();
+          reporter.emit({ type: "result", command, ok: true, data: { served: pcs } });
+        }
         break;
       }
       case "status": {

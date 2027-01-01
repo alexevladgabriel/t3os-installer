@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { bootArgs, dnsmasqConfig, grubConfig, maskFromPrefix, networkAddress, normalMac, parseDnsmasqLine, prepareBootFiles, servedRule, serveIso } from "../src/pxe";
+import { bootArgs, dnsmasqConfig, grubConfig, maskFromPrefix, networkAddress, normalMac, parseDnsmasqLine, prepareBootFiles, reportLine, servedRule, serveIso } from "../src/pxe";
 
 describe("network", () => {
   test("network address, netmask and MAC", () => {
@@ -115,6 +115,41 @@ describe("the ISO server", () => {
       server.stop();
       rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  test("takes the install steps of PCs that booted here, as plain words", async () => {
+    const tmp = mkdtempSync(join(tmpdir(), "t3os-iso-"));
+    writeFileSync(join(tmp, "t3os.iso"), new Uint8Array(10));
+    let allowed = true;
+    const reports: string[] = [];
+    const server = await serveIso(join(tmp, "t3os.iso"), {
+      host: "127.0.0.1",
+      port: 0,
+      allow: async () => allowed,
+      onProgress: () => {},
+      onRefused: () => {},
+      onReport: (_ip, step, words) => reports.push(`${step}|${words}`),
+    });
+    const post = (step: string, body: string) => fetch(`http://127.0.0.1:${server.port}/t3os-progress?step=${step}`, { method: "POST", body });
+    try {
+      expect((await post("2", "Copying files: 1.2 of about 5.0 GB")).status).toBe(204);
+      await post("failed", "UBUNTU-FAILED: no space\u001b[2J left\n");
+      await post("rm -rf", "not a step");
+      await post("3", "x".repeat(5000));
+      allowed = false;
+      await post("4", "from a PC that did not boot here");
+      expect(reports).toEqual(["2|Copying files: 1.2 of about 5.0 GB", "failed|UBUNTU-FAILED: no space[2J left", `3|${"x".repeat(160)}`]);
+    } finally {
+      server.stop();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("a report becomes a row, and asks the user when the PC waits for them", () => {
+    expect(reportLine("2", "Install Ubuntu on /dev/nvme1n1 (931.5G)")).toEqual({ state: "installing", step: "2 of 4 · Install Ubuntu on /dev/nvme1n1 (931.5G)" });
+    expect(reportLine("4", "Installed, it restarts now").step).toContain("restarts into t3os");
+    expect(reportLine("choose", "waits").need).toContain("choose the disk");
+    expect(reportLine("failed", "UBUNTU-FAILED: no space")).toMatchObject({ state: "incomplete", step: "the install failed: UBUNTU-FAILED: no space" });
   });
 
   // The first real network install: the count ran ahead of the PC, serve stopped at 224 MB.

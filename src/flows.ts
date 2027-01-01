@@ -390,9 +390,11 @@ async function chooseDrives(dryRun: boolean): Promise<Drive[]> {
 async function runFleet(settings: Settings, machine: Machine, reporter: TuiReporter, drives: Drive[], network: boolean, only: string[] = []): Promise<void> {
   const count = settings.pcs ?? 1;
   await build(settings, reporter);
+  let stopServer = () => {};
   if (network) {
     const iso = loadState().iso!;
-    await serve(reporter, { iso, count, port: 8080, open: false, inline: true, only });
+    // the server stays up while monitorFleet runs: the PCs report their install steps to it
+    stopServer = (await serve(reporter, { iso, count, port: 8080, open: false, inline: true, only })).stop;
   } else {
     p.log.step(`Writing ${drives.length} USB drive${drives.length > 1 ? "s" : ""}. It asks for the password of this computer.`);
     for (const drive of drives) await flash(drive, reporter, { inline: true });
@@ -402,7 +404,7 @@ async function runFleet(settings: Settings, machine: Machine, reporter: TuiRepor
       `Your turn: start ${count} PCs`,
     );
   }
-  const pcs = await monitorFleet(reporter, count, {}, network);
+  const pcs = await monitorFleet(reporter, count, {}, network).finally(stopServer);
   const named = pcs.filter((pc) => pc.name !== "t3os" && (pc.state === "ready" || pc.state === "incomplete"));
   const connect = bail(await p.confirm({ message: `Connect ${named.length > 1 ? `all ${named.length} PCs` : named[0]?.name ?? "the PC"} now: ssh config, agent screens${machine.gh ? ", GitHub" : ""}?` }));
   if (connect) await finishAll(settings, reporter, { github: !!machine.gh, inline: true });

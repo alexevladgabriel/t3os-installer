@@ -252,6 +252,11 @@ export function parseDnsmasqLine(line: string): DnsmasqLine | undefined {
 // ---------------------------------------------------------------------------------------------
 // HTTP
 
+/** What a PC says, for a terminal: no control characters, one short line. */
+export function plainWords(text: string): string {
+  return text.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim().slice(0, 160);
+}
+
 export interface IsoServer {
   url: string;
   port: number;
@@ -277,6 +282,8 @@ export async function serveIso(
     allow: (ip: string) => Promise<boolean>;
     onProgress: (ip: string, sent: number, total: number) => void;
     onRefused: (ip: string) => void;
+    /** a PC that installs says how far it is (the fork's screen.sh): 1-4, choose, stop, failed */
+    onReport?: (ip: string, step: string, words: string) => void;
   },
 ): Promise<IsoServer> {
   const size = statSync(iso).size;
@@ -284,6 +291,19 @@ export async function serveIso(
   const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? "/", "http://t3os");
     if (url.pathname === "/t3os-installer") return response.end(token);
+    if (url.pathname === "/t3os-progress" && request.method === "POST") {
+      const ip = (request.socket.remoteAddress ?? "").replace(/^::ffff:/, "");
+      const step = url.searchParams.get("step") ?? "";
+      let body = "";
+      request.setEncoding("utf8");
+      for await (const chunk of request) {
+        body += chunk;
+        if (body.length > 1000) break; // a few words, never more
+      }
+      if (/^([1-4]|choose|stop|failed)$/.test(step) && (await options.allow(ip))) options.onReport?.(ip, step, plainWords(body));
+      response.writeHead(204);
+      return response.end();
+    }
     if (url.pathname !== "/t3os.iso") {
       response.writeHead(404);
       return response.end("not found\n");
@@ -359,7 +379,21 @@ export interface ServeOptions {
 }
 
 /** Serves until `count` PCs have the whole installer, then stops dnsmasq and the HTTP server. */
-export async function serve(reporter: Reporter, options: ServeOptions): Promise<string[]> {
+export interface Served {
+  /** the PCs that have the whole installer */
+  pcs: string[];
+  /** the HTTP server stays up for the PCs' reports while they install; this ends it */
+  stop(): void;
+}
+
+/** What a report from a PC means for its row, and whether the user has to do something. */
+export function reportLine(step: string, words: string): { state: "installing" | "incomplete"; step: string; need?: string } {
+  if (/^[1-4]$/.test(step)) return { state: "installing", step: step === "4" ? `4 of 4 · ${words || "installed"}; it restarts into t3os` : `${step} of 4 · ${words}` };
+  if (step === "choose") return { state: "installing", step: "waits for you: choose the disk on the PC's screen", need: "The PC waits for you: choose the disk for t3os on its screen." };
+  return { state: "incomplete", step: `${step === "failed" ? "the install failed" : "stopped"}: ${words}`, need: `The PC ${step === "failed" ? "says the install failed" : "stopped and says what to do"} on its screen: ${words}` };
+}
+
+export async function serve(reporter: Reporter, options: ServeOptions): Promise<Served> {
   if (!Bun.which("dnsmasq"))
     throw new InstallerError("NO-DNSMASQ", "dnsmasq is not installed", process.platform === "darwin" ? "brew install dnsmasq" : "sudo apt install dnsmasq");
   if (!existsSync(options.iso)) throw new InstallerError("NO-BUILD", "nothing to serve", "run the build first");
@@ -394,7 +428,7 @@ export async function serve(reporter: Reporter, options: ServeOptions): Promise<
   const done = new Set<string>();
   const start = Date.now();
   const minutes = () => Math.floor((Date.now() - start) / 60_000);
-  const say = (ip: string, state: "booted" | "downloading" | "installing", step: string) =>
+  const say = (ip: string, state: "booted" | "downloading" | "installing" | "incomplete", step: string) =>
     reporter.emit({ type: "pc", pc: macByIp.get(ip) ?? ip, address: ip, state, step, minutes: minutes() });
 
   const server = await serveIso(options.iso, {
@@ -410,11 +444,16 @@ export async function serve(reporter: Reporter, options: ServeOptions): Promise<
       if (done.has(ip)) return;
       if (sent >= total) {
         done.add(ip);
-        say(ip, "installing", "the whole installer was sent; Ubuntu installs now (no network for about 5 minutes)");
+        say(ip, "installing", "has the whole installer; Ubuntu's installer starts (about a minute)");
         void ignoreFromNowOn(ip);
       } else say(ip, "downloading", `downloading the installer: ${Math.floor((sent / total) * 100)}% of ${(total / 1e9).toFixed(1)} GB`);
     },
     onRefused: (ip) => reporter.emit({ type: "warn", step: "serve", message: `refused the installer to ${ip}: it did not boot from this server` }),
+    onReport: (ip, step, words) => {
+      const line = reportLine(step, words);
+      say(ip, line.state, line.step);
+      if (line.need) reporter.emit({ type: "need", need: "physical", message: line.need });
+    },
   });
   // Another program can hold the same port on one address (an SSH tunnel on 127.0.0.1, say),
   // and then some PCs reach it instead. Ask our own address on the network who answers.
@@ -471,6 +510,7 @@ export async function serve(reporter: Reporter, options: ServeOptions): Promise<
 
   // Follow dnsmasq's log until enough PCs have the whole ISO.
   let read = 0;
+  let allHaveIt = false;
   try {
     while (done.size < options.count) {
       if (dnsmasq && dnsmasq.exitCode !== null) {
@@ -501,10 +541,11 @@ export async function serve(reporter: Reporter, options: ServeOptions): Promise<
       read = text.length;
       await Bun.sleep(1000);
     }
+    allHaveIt = true;
   } finally {
-    server.stop();
+    if (!allHaveIt) server.stop(); // else it stays up for the PCs' reports, until stop()
     if (dnsmasq) dnsmasq.kill();
     else reporter.emit({ type: "need", need: "terminal", message: "Stop the boot server: press Ctrl+C in its Terminal window." });
   }
-  return [...done];
+  return { pcs: [...done], stop: () => server.stop() };
 }

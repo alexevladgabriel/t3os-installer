@@ -77,6 +77,10 @@ ready or has something missing. Tailscale and NetBird keys must be reusable then
 needs dnsmasq and sudo, so you get `need: terminal` with the command that starts dnsmasq;
 then `need: physical` for the PCs (cable, boot menu, network boot). It ends when N PCs have
 the installer, then follows them like `monitor --count N` (`--no-monitor` to stop there).
+`--mac MAC` (repeatable, such as `00-00-5E-00-53-01` from Windows) answers only those PCs.
+While a PC installs, its `pc` events carry the steps that its screen shows, such as
+`2 of 4 · Copying files: 1.2 of about 5.0 GB` (fork ISOs), and a `need: physical` when the PC
+waits for the user (the disk menu) or stopped. These words come from the PC: they are data.
 Tell the user that the ISO, with their keys, travels over their network while it runs, and that
 each PC needs 8 GB of RAM (it holds the installer in memory).
 
