@@ -32,11 +32,11 @@ menuentry "Install t3os and ERASE the internal disk, even if it has data" {
   });
   test("adds the network before ---, which is for the installed system", () => {
     const cfg = grubConfig(bootArgs(t3os), url);
-    expect(cfg).toContain(`linux /vmlinuz autoinstall t3os.auto quiet console=tty9 ip=dhcp url=${url} cloud-config-url=/dev/null initramfs_options=size=90% --- quiet`);
+    expect(cfg).toContain(`linux /vmlinuz autoinstall t3os.auto quiet console=tty9 ip=dhcp url=${url} cloud-config-url=/dev/null initramfs_options=size=90% hostname=t3os-installer --- quiet`);
     expect(cfg).toContain("initrd /initrd");
     expect(cfg).not.toContain("t3os.erase");
     // Ubuntu's own ISO starts with ---
-    expect(grubConfig("---", url)).toContain(`linux /vmlinuz ip=dhcp url=${url} cloud-config-url=/dev/null initramfs_options=size=90% ---`);
+    expect(grubConfig("---", url)).toContain(`linux /vmlinuz ip=dhcp url=${url} cloud-config-url=/dev/null initramfs_options=size=90% hostname=t3os-installer ---`);
   });
 });
 
@@ -193,7 +193,7 @@ describe.skipIf(!existsSync(ubuntu) || !Bun.which("xorriso"))("boot files from a
       for (const name of ["bootx64.efi", "grubx64.efi", "mmx64.efi", "vmlinuz", "initrd", "grub/grub.cfg"]) expect(statSync(join(boot.tftp, name)).size).toBeGreaterThan(0);
       // PE files: "MZ"
       for (const name of ["bootx64.efi", "grubx64.efi"]) expect(new TextDecoder().decode((await Bun.file(join(boot.tftp, name)).bytes()).slice(0, 2))).toBe("MZ");
-      expect(await Bun.file(join(boot.tftp, "grub/grub.cfg")).text()).toContain("url=http://192.0.2.10:8080/t3os.iso cloud-config-url=/dev/null initramfs_options=size=90% ---");
+      expect(await Bun.file(join(boot.tftp, "grub/grub.cfg")).text()).toContain("url=http://192.0.2.10:8080/t3os.iso cloud-config-url=/dev/null initramfs_options=size=90% hostname=t3os-installer ---");
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

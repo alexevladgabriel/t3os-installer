@@ -123,7 +123,8 @@ export function bootArgs(grubCfg: string): string {
  * initramfs_options (Linux 6.18 and later) lets it use 90%.
  */
 export function grubConfig(isoArgs: string, isoUrl: string, screen = false): string {
-  const net = `ip=dhcp url=${isoUrl} cloud-config-url=/dev/null initramfs_options=size=90%`;
+  // hostname=: casper names the live system t3os-installer (its login screen), not ubuntu-server.
+  const net = `ip=dhcp url=${isoUrl} cloud-config-url=/dev/null initramfs_options=size=90% hostname=t3os-installer`;
   // Before "---": what comes after it is for the installed system, not the installer.
   const at = isoArgs.search(/(^|\s)---(\s|$)/);
   const args = at < 0 ? `${isoArgs} ${net}` : `${isoArgs.slice(0, at).trim()} ${net} ${isoArgs.slice(at).trim()}`.trim();
@@ -444,7 +445,7 @@ export async function serve(reporter: Reporter, options: ServeOptions): Promise<
       if (done.has(ip)) return;
       if (sent >= total) {
         done.add(ip);
-        say(ip, "installing", "has the whole installer; Ubuntu's installer starts (about a minute)");
+        say(ip, "installing", "has the whole installer; the t3os installer starts (about a minute)");
         void ignoreFromNowOn(ip);
       } else say(ip, "downloading", `downloading the installer: ${Math.floor((sent / total) * 100)}% of ${(total / 1e9).toFixed(1)} GB`);
     },

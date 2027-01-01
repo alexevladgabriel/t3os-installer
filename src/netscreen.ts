@@ -7,6 +7,22 @@
 /** casper's list of premount scripts, taken from the initrd (it is a shell file that runs each). */
 const ORDER = "scripts/casper-premount/ORDER";
 const SCRIPT = "scripts/casper-premount/90t3os_screen";
+/** casper-bottom runs once the live system is at /root, before it starts. */
+const BOTTOM_ORDER = "scripts/casper-bottom/ORDER";
+const ISSUE = "scripts/casper-bottom/90t3os_issue";
+
+/**
+ * For the minute between the download and the t3os screen, the live system shows its login
+ * screen on the first screen. It said "Ubuntu 26.04 LTS ubuntu-server tty1". Now it names t3os
+ * (the host name comes from hostname= on the kernel line, see grubConfig).
+ */
+export function issueScript(): string {
+  return `#!/bin/sh
+# t3os, made by t3os-installer: the live system's login screen names t3os, not Ubuntu.
+[ "$1" = prereqs ] && exit 0
+printf '%s\\n\\n%s\\n\\n' "t3os installer" "Starting. The t3os screen comes next by itself. Nothing to press." >/root/etc/issue
+`;
+}
 
 /**
  * The script that draws the download on the first screen (tty1) and switches to it. It stops
@@ -40,7 +56,7 @@ chvt 1 2>/dev/null
     size=$(stat -c %s "$file" 2>/dev/null || echo 0)
     if [ "$size" -ge "$total" ]; then
       draw "\${green}The installer is here ($(gb "$total") GB).\${off}" "" \\
-        "Starting Ubuntu's installer: about a minute." \\
+        "Starting the t3os installer: about a minute." \\
         "The t3os screen comes next by itself. Nothing to press."
       exit 0
     fi
@@ -155,12 +171,23 @@ export function screenInitrd(initrd: Uint8Array, isoBytes: number, server: strin
   const order = initrdFile(initrd, ORDER);
   if (!order) return undefined;
   const enc = new TextEncoder();
-  const before = text.decode(order);
-  const line = `/${SCRIPT} "$@"\n[ -e /conf/param.conf ] && . /conf/param.conf\n`;
-  return cpio([
+  const append = (list: Uint8Array, script: string) => {
+    const before = text.decode(list);
+    const line = `/${script} "$@"\n[ -e /conf/param.conf ] && . /conf/param.conf\n`;
+    return enc.encode(!before || before.endsWith("\n") ? before + line : `${before}\n${line}`);
+  };
+  const files: CpioFile[] = [
     { path: "scripts", mode: 0o040755 },
     { path: "scripts/casper-premount", mode: 0o040755 },
-    { path: ORDER, mode: 0o100644, data: enc.encode(!before || before.endsWith("\n") ? before + line : `${before}\n${line}`) },
+    { path: ORDER, mode: 0o100644, data: append(order, SCRIPT) },
     { path: SCRIPT, mode: 0o100755, data: enc.encode(downloadScreen(isoBytes, server)) },
-  ]);
+  ];
+  const bottom = initrdFile(initrd, BOTTOM_ORDER);
+  if (bottom)
+    files.push(
+      { path: "scripts/casper-bottom", mode: 0o040755 },
+      { path: BOTTOM_ORDER, mode: 0o100644, data: append(bottom, ISSUE) },
+      { path: ISSUE, mode: 0o100755, data: enc.encode(issueScript()) },
+    );
+  return cpio(files);
 }
