@@ -42,7 +42,7 @@ Steps (people and agents; add --agent for one JSON event per line):
           [--count N]                follow N PCs from one stick at once, in one table
   finish  [--config FILE] [--no-github]        ssh config, agent screens, GitHub login
           [--all]                    every PC that monitor --count found
-  serve   [--count N] [--port 8080] [--interface en0] [--mac D8-BB-C1-3D-64-48] [--open] [--no-monitor] [--open-terminal]
+  serve   [--count N] [--port 8080] [--interface en0] [--mac 00-00-5E-00-53-01] [--open] [--no-monitor] [--open-terminal]
           network install (PXE): PCs boot the installer from this computer, no USB drive.
           Needs dnsmasq and a cable. Then follows the N PCs like monitor --count
   status  HOST                       what a t3os PC says about itself
@@ -352,11 +352,11 @@ async function main(argv: string[]): Promise<number> {
 
 process.exit(await main(Bun.argv.slice(2)));
 
-/** --mac D8-BB-C1-3D-64-48 (Windows) or d8:bb:c1:3d:64:48: the PCs a network install answers. */
+/** --mac 00-00-5E-00-53-01 (Windows) or 00:00:5e:00:53:01: the PCs a network install answers. */
 function macs(list: string[] | undefined): string[] {
   return (list ?? []).map((mac) => {
     const normal = mac.trim().toLowerCase().replaceAll("-", ":");
-    if (!/^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/.test(normal)) throw new InstallerError("USAGE", `--mac ${mac} is not a MAC address`, "like D8-BB-C1-3D-64-48, as Windows shows it");
+    if (!/^[0-9a-f]{2}(:[0-9a-f]{2}){5}$/.test(normal)) throw new InstallerError("USAGE", `--mac ${mac} is not a MAC address`, "like 00-00-5E-00-53-01, as Windows shows it");
     return normal;
   });
 }

@@ -58,8 +58,8 @@ describe("dnsmasq", () => {
       const check = Bun.spawnSync(["dnsmasq", "--test", `--conf-file=${join(tmp, "dnsmasq.conf")}`]);
       expect(check.exitCode, check.stderr.toString()).toBe(0);
     }
-    const limited = dnsmasqConfig(net, { tftp: tmp, served: tmp, log: join(tmp, "log"), pidFile: join(tmp, "pid"), user, group }, ["D8:BB:C1:3D:64:48"]);
-    expect(limited).toContain("dhcp-mac=set:t3os,d8:bb:c1:3d:64:48\ndhcp-ignore=tag:!t3os\n");
+    const limited = dnsmasqConfig(net, { tftp: tmp, served: tmp, log: join(tmp, "log"), pidFile: join(tmp, "pid"), user, group }, ["00:00:5E:00:53:01"]);
+    expect(limited).toContain("dhcp-mac=set:t3os,00:00:5e:00:53:01\ndhcp-ignore=tag:!t3os\n");
     if (Bun.which("dnsmasq")) {
       writeFileSync(join(tmp, "limited.conf"), limited);
       const check = Bun.spawnSync(["dnsmasq", "--test", `--conf-file=${join(tmp, "limited.conf")}`]);
@@ -88,7 +88,7 @@ describe("the ISO server", () => {
     let allowed = true;
     const progress: number[] = [];
     const refused: string[] = [];
-    const server = serveIso(iso, {
+    const server = await serveIso(iso, {
       host: "127.0.0.1",
       port: 0,
       allow: async () => allowed,
@@ -100,6 +100,7 @@ describe("the ISO server", () => {
       const whole = new Uint8Array(await (await fetch(url)).arrayBuffer());
       expect(whole.length).toBe(data.length);
       expect(Buffer.compare(whole, data)).toBe(0);
+      for (let i = 0; i < 50 && progress.at(-1) !== data.length; i++) await Bun.sleep(10); // "finish" comes a moment later
       expect(progress.at(-1)).toBe(data.length);
       const part = await fetch(url, { headers: { range: "bytes=1000-1999" } });
       expect(part.status).toBe(206);
@@ -110,6 +111,35 @@ describe("the ISO server", () => {
       allowed = false;
       expect((await fetch(url)).status).toBe(403);
       expect(refused.length).toBe(1);
+    } finally {
+      server.stop();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  // The first real network install: the count ran ahead of the PC, serve stopped at 224 MB.
+  test("counts the whole ISO only when the last byte went out to a slow PC", async () => {
+    if (!Bun.which("curl")) return;
+    const tmp = mkdtempSync(join(tmpdir(), "t3os-iso-"));
+    const iso = join(tmp, "t3os.iso");
+    writeFileSync(iso, new Uint8Array(40_000_000));
+    let whole = 0;
+    const started = Date.now();
+    const server = await serveIso(iso, {
+      host: "127.0.0.1",
+      port: 0,
+      allow: async () => true,
+      onProgress: (_ip, sent, total) => {
+        if (sent >= total) whole = Date.now() - started;
+      },
+      onRefused: () => {},
+    });
+    try {
+      // not spawnSync: the server runs in this process and must keep answering
+      const curl = Bun.spawn(["curl", "-s", "--limit-rate", "20M", "-o", "/dev/null", "-w", "%{size_download}", `http://127.0.0.1:${server.port}/t3os.iso`]);
+      expect(await new Response(curl.stdout).text()).toBe("40000000");
+      for (let i = 0; i < 50 && !whole; i++) await Bun.sleep(10);
+      expect(whole).toBeGreaterThan(1200); // 40 MB at 20 MB/s: about 2 s, not the moment the disk read it
     } finally {
       server.stop();
       rmSync(tmp, { recursive: true, force: true });

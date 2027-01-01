@@ -11,7 +11,9 @@
 // from dnsmasq's log and this computer's ARP table), unless `open` is set. The TFTP files
 // (shim, grub, kernel, initrd, menu) hold no secrets.
 
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { appendFileSync, copyFileSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { InstallerError, type Reporter } from "./events";
 import { capture } from "./proc";
@@ -252,9 +254,14 @@ export interface IsoServer {
 
 /**
  * Serves the ISO at /t3os.iso. allow(ip) decides who may have it. onProgress reports the bytes
- * sent to each address, and onRefused each address that was refused.
+ * that went out to each address, and onRefused each address that was refused.
+ *
+ * node:http with a piped file, not Bun.serve with a ReadableStream: Bun pulls the whole stream
+ * into memory as fast as the disk reads (4 GB in a minute), so the count ran far ahead of the
+ * PC and serve stopped while the PC was at 224 MB. pipe() waits for the socket, and only
+ * "finish" (the last byte went out) counts as the whole ISO.
  */
-export function serveIso(
+export async function serveIso(
   iso: string,
   options: {
     host: string;
@@ -263,49 +270,67 @@ export function serveIso(
     onProgress: (ip: string, sent: number, total: number) => void;
     onRefused: (ip: string) => void;
   },
-): IsoServer {
+): Promise<IsoServer> {
   const size = statSync(iso).size;
   const token = crypto.randomUUID();
-  const server = Bun.serve({
-    hostname: "0.0.0.0",
-    port: options.port,
-    idleTimeout: 0,
-    async fetch(request, srv) {
-      const url = new URL(request.url);
-      if (url.pathname === "/t3os-installer") return new Response(token);
-      if (url.pathname !== "/t3os.iso") return new Response("not found\n", { status: 404 });
-      const ip = (srv.requestIP(request)?.address ?? "").replace(/^::ffff:/, "");
-      if (!(await options.allow(ip))) {
-        options.onRefused(ip);
-        return new Response("this PC did not boot from this server\n", { status: 403 });
+  const server = createServer(async (request, response) => {
+    const url = new URL(request.url ?? "/", "http://t3os");
+    if (url.pathname === "/t3os-installer") return response.end(token);
+    if (url.pathname !== "/t3os.iso") {
+      response.writeHead(404);
+      return response.end("not found\n");
+    }
+    const ip = (request.socket.remoteAddress ?? "").replace(/^::ffff:/, "");
+    if (!(await options.allow(ip))) {
+      options.onRefused(ip);
+      response.writeHead(403);
+      return response.end("this PC did not boot from this server\n");
+    }
+    if (request.method === "HEAD") {
+      response.writeHead(200, { "content-length": String(size), "accept-ranges": "bytes" });
+      return response.end();
+    }
+    const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers.range ?? "");
+    const start = range ? Number(range[1]) : 0;
+    const end = range && range[2] ? Math.min(Number(range[2]) + 1, size) : size;
+    if (start >= size || start >= end) {
+      response.writeHead(416, { "content-range": `bytes */${size}` });
+      return response.end();
+    }
+    const headers: Record<string, string> = { "content-type": "application/octet-stream", "content-length": String(end - start), "accept-ranges": "bytes" };
+    if (range) headers["content-range"] = `bytes ${start}-${end - 1}/${size}`;
+    response.writeHead(range ? 206 : 200, headers);
+    let sent = start;
+    let last = 0;
+    const file = createReadStream(iso, { start, end: end - 1, highWaterMark: 1 << 20 });
+    file.on("data", (chunk) => {
+      sent += chunk.length;
+      // never the whole size here: that is only for "finish", when it really went out
+      if (sent - last > size / 200) {
+        last = sent;
+        options.onProgress(ip, Math.min(sent, size - 1), size);
       }
-      if (request.method === "HEAD") return new Response(null, { headers: { "content-length": String(size), "accept-ranges": "bytes" } });
-      const range = /^bytes=(\d+)-(\d*)$/.exec(request.headers.get("range") ?? "");
-      const start = range ? Number(range[1]) : 0;
-      const end = range && range[2] ? Math.min(Number(range[2]) + 1, size) : size;
-      if (start >= size || start >= end) return new Response(null, { status: 416, headers: { "content-range": `bytes */${size}` } });
-      // 1 MB at a time: Bun 1.3 never finishes streaming a slice that does not start at 0.
-      let sent = start;
-      let last = 0;
-      const counted = new ReadableStream<Uint8Array>({
-        async pull(controller) {
-          if (sent >= end) return controller.close();
-          const next = Math.min(sent + (1 << 20), end);
-          const bytes = new Uint8Array(await Bun.file(iso).slice(sent, next).arrayBuffer());
-          sent = next;
-          if (sent - last > size / 200 || sent >= end) {
-            last = sent;
-            options.onProgress(ip, sent, size);
-          }
-          controller.enqueue(bytes);
-        },
-      });
-      const headers: Record<string, string> = { "content-type": "application/octet-stream", "content-length": String(end - start), "accept-ranges": "bytes" };
-      if (range) headers["content-range"] = `bytes ${start}-${end - 1}/${size}`;
-      return new Response(counted, { status: range ? 206 : 200, headers });
-    },
+    });
+    response.on("finish", () => options.onProgress(ip, end, size));
+    response.on("close", () => file.destroy());
+    file.on("error", () => response.destroy());
+    file.pipe(response);
   });
-  return { url: `http://${options.host}:${server.port}/t3os.iso`, port: server.port ?? options.port, token, stop: () => server.stop(true) };
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(options.port, "0.0.0.0", () => resolve());
+  });
+  const port = (server.address() as AddressInfo).port;
+  return {
+    url: `http://${options.host}:${port}/t3os.iso`,
+    port,
+    token,
+    // stops taking new PCs; a download that is still going ends by itself
+    stop: () => {
+      server.close();
+      server.closeIdleConnections();
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -364,7 +389,7 @@ export async function serve(reporter: Reporter, options: ServeOptions): Promise<
   const say = (ip: string, state: "booted" | "downloading" | "installing", step: string) =>
     reporter.emit({ type: "pc", pc: macByIp.get(ip) ?? ip, address: ip, state, step, minutes: minutes() });
 
-  const server = serveIso(options.iso, {
+  const server = await serveIso(options.iso, {
     host: net.ip,
     port: options.port,
     allow: async (ip) => {
