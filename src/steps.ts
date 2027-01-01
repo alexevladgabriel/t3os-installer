@@ -70,6 +70,7 @@ export async function build(settings: Settings, reporter: Reporter): Promise<Sta
     user: settings.user,
     sshIdentity: settings.sshIdentity,
     address: undefined,
+    pcs: undefined, // the PCs of an earlier build
   });
   reporter.emit({ type: "step", step: "build", state: "done", message: `built t3os ${built.release} (build ${built.buildId})` });
   return state;
@@ -238,13 +239,28 @@ async function githubPc(settings: Settings, name: string, stickDir: string, repo
   if (code !== 0) reporter.emit({ type: "warn", step: "finish", message: `${name}: github.sh exited ${code}; run it again later: it skips what works` });
 }
 
+/**
+ * The PC that finish connects. monitor saves its address; monitor --count and a network install
+ * (serve) save the PCs by name, so one PC from those counts too.
+ */
+export function finishTarget(hostname: string | undefined, state: State): { name: string; address: string } | undefined {
+  const pcs = Object.entries(state.pcs ?? {});
+  const name = hostname ?? state.hostname ?? (pcs.length === 1 ? pcs[0]![0] : undefined);
+  const address = state.address ?? (name ? state.pcs?.[name] : undefined);
+  return name && address ? { name, address } : undefined;
+}
+
 /** After first boot: ssh config, a check that it is the right PC, agent screens, GitHub. */
 export async function finish(settings: Settings, reporter: Reporter, options: { github: boolean; inline: boolean }): Promise<void> {
   const state = loadState();
-  const name = settings.hostname ?? state.hostname;
-  if (!state.address || !name || !state.stickDir || !state.buildId) throw new InstallerError("NOT-READY", "the PC is not ready yet", "run monitor first");
+  const target = finishTarget(settings.hostname, state);
+  if (!target || !state.stickDir || !state.buildId) {
+    const several = Object.keys(state.pcs ?? {}).length > 1;
+    throw new InstallerError("NOT-READY", several ? "this build has several PCs" : "the PC is not ready yet", several ? "run finish --all" : "run monitor first");
+  }
+  const { name } = target;
   reporter.emit({ type: "step", step: "finish", state: "start", message: `connecting ${name}` });
-  addToSshConfig(settings, reporter, [{ name, address: state.address }]);
+  addToSshConfig(settings, reporter, [target]);
   await checkPc(name, state.buildId, reporter);
   reporter.emit({ type: "progress", step: "finish", percent: -1, message: "agent screens (desktop.sh)" });
   await desktopPc(name, state.stickDir, reporter);

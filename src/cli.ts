@@ -15,7 +15,7 @@ import { describePlan, interactiveSetup, physicalSteps, willExist } from "./flow
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Settings, FORK, UPSTREAM, applyT3osHome, loadSettings, loadState, paths, saveSettings, validate } from "./settings";
-import { build, finish, finishAll, flash, monitor, monitorFleet, status } from "./steps";
+import { build, finish, finishAll, finishTarget, flash, monitor, monitorFleet, status } from "./steps";
 import { TuiReporter, bytes } from "./ui";
 import pkg from "../package.json";
 
@@ -262,7 +262,7 @@ async function main(argv: string[]): Promise<number> {
           break;
         }
         await finish(settings, reporter, { github, inline: !agent });
-        reporter.emit({ type: "result", command, ok: true, data: { host: settings.hostname ?? loadState().hostname } });
+        reporter.emit({ type: "result", command, ok: true, data: { host: finishTarget(settings.hostname, loadState())?.name } });
         break;
       }
       case "serve": {
